@@ -170,7 +170,7 @@ enum ParseErrorCode: string
     /** Domain invalid for an unknown reason (fallback). */
     case DomainInvalid = 'domain_invalid';
 
-    /** Trailing root-label dot present with rejectTrailingDot enabled (RFC 5321 §2.3.5). */
+    /** Trailing root-label dot present with rejectTrailingDot enabled (RFC 5321 §4.1.2 Domain has none). */
     case TrailingDotNotAllowed = 'trailing_dot_not_allowed';
 
     /** Fully-qualified domain name required (RFC 5321 §2.3.5) but only one label found. */

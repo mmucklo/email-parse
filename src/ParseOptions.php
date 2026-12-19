@@ -129,6 +129,7 @@ class ParseOptions
             applyNfcNormalization: false,
             enforceLengthLimits: true,
             includeDomainAscii: false,
+            rejectTrailingDot: true,
         );
     }
 
@@ -157,6 +158,7 @@ class ParseOptions
             enforceLengthLimits: true,
             includeDomainAscii: true,
             strictIdna: true,
+            rejectTrailingDot: true,
         );
     }
 
@@ -188,6 +190,7 @@ class ParseOptions
             enforceLengthLimits: true,
             includeDomainAscii: false,
             allowObsRoute: true,
+            rejectTrailingDot: true,
         );
     }
 

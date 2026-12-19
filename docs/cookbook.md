@@ -135,7 +135,12 @@ $r->canonical();  // 'John Doe <john@example.com>'  (quotes dropped — not need
 
 $r2 = (new Parse())->parseSingle('"a b"@example.com');
 $r2->canonical(); // '"a b"@example.com'  (space needs quoting — kept)
+
+$r3 = (new Parse())->parseSingle('"a\bc"@example.com');
+$r3->canonical(); // 'abc@example.com'  (quoted-pair \b is just b — no quoting needed)
 ```
+
+`canonical()` is idempotent: `parseSingle($r->canonical())->canonical() === $r->canonical()`.
 
 ## Normalize the local part (Gmail dots, `+tag`)
 

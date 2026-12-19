@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+Correctness release driven by exhaustive bounded verification (every input up to a fixed length over representative character classes, checked against an RFC 5322 grammar oracle and round-trip invariants). **Heads-up:** a few malformed forms that were accepted are now rejected (see Changed and Fixed), and the RFC presets now reject a trailing root-label dot.
+
+### Changed
+- **The RFC presets reject a trailing root-label dot.** `rfc5321()`, `rfc5322()` and `rfc6531()` now set `rejectTrailingDot`: neither RFC 5321 §4.1.2 `Domain` nor RFC 5322 dot-atom allows `user@example.com.`, which was stripped and accepted. `new ParseOptions()` and `rfc2822()` are unchanged; `->withRejectTrailingDot(false)` restores the strip.
+- **IDNA processing is nontransitional without `strictIdna` too.** `IDNA_DEFAULT` is transitional in `symfony/polyfill-intl-idn` and older ICU, so a domain with an IDNA2008 deviation character (`ß`, `ς`, ZWJ/ZWNJ) encoded differently depending on whether `ext-intl` was loaded (`straße.de` → `strasse.de` vs `xn--strae-oqa.de`). Both now give the IDNA2008 form.
+
+### Fixed
+- **A `"0"` component was treated as absent.** String accumulators were tested for truthiness, and PHP treats `"0"` as false: `0@example.com` was rejected, `"0"@example.com` became `""@example.com`, `a@b.com, 0` reported success with the `0` dropped, and a domain of `0` skipped the FQDN check.
+- **`ParsedEmailAddress::canonical()` named a different mailbox for quoted-pairs.** It re-quoted `localPartParsed` / `nameParsed`, which keep quoted-pairs escaped, so `"a\"b"@x` rendered as `"a\\\"b"@x` and grew on each pass. It now decodes the value first: the output parses back to the same local part and display name, and is idempotent. `"a\bc"@x` now canonicalizes to `abc@x`.
+- **An atom directly before a quoted word was merged into another mailbox.** `a""@x` parsed as `a@x` and `a"b"@x` as `ab@x`. In a local part, words join only with `.` (RFC 5322 §3.4.1), so these are now rejected (`MisplacedQuote`), mirroring `AtextAfterQuotedString` for the opposite order. In a display name the two words form a valid phrase (§3.2.5) and are kept in order: `J"oe" <a@b.com>` yields `Joe` (was `oe J`).
+- **Words before a quoted word inside an angle-addr were dropped.** `Name <a."b c"@example.com>` parsed as `"b c"@example.com`; it is now `"a.b c"@example.com`. A quoted word followed by a dot inside `<…>` (`<"x".y@…>`) is no longer misreported as a leading dot.
+- **Dot placement around quoted words.** A leading dot (`."x"@…`) is rejected unless `allowObsLocalPart` is on, and a trailing dot (`"x".@…`) is rejected in the dot-atom presets, matching the rules already applied to unquoted local parts.
+- **Unterminated angle-addr was accepted.** `<a@example.com` with no `>` is now `IncompleteAddress`. Whitespace before the closing `>` is CFWS and no longer ends the address early.
+- **An angle-addr reopening after the domain reported an internal error.** `a@[1.2.3.4]<b@x>` returned `ParserConfusion`; it is now `MultipleOpeningAngle`.
+
 ## [3.9.0]
 
 Internal refactor of the `parse()` state machine into per-state handler methods backed by a new `ParseContext` object. Behavior-preserving and fully backward compatible — no public or protected signature changed and output is byte-identical. Adds the `ParseContext` type and deprecates `Parse::validateLocalPart()` (removed in 4.0). See [ARCHITECTURE.md](ARCHITECTURE.md).

@@ -164,14 +164,19 @@ final class ParsedEmailAddress implements \Stringable
             return '';
         }
 
+        // localPartParsed keeps quoted-pairs escaped (RFC 5322 §3.2.4). A backslash
+        // is only legal inside a quoted-string, so decode every pair to recover the
+        // value before re-quoting; quoting the raw form would name another mailbox.
+        $localValue = self::decodeQuotedPairs($this->localPartParsed);
+
         // An empty local part is only valid as an empty quoted-string (`""@domain`);
         // rendering it bare would produce `@domain`, which is invalid.
-        if ($this->localPartParsed === '') {
+        if ($localValue === '') {
             $local = '""';
-        } elseif (self::isAtextDotAtom($this->localPartParsed)) {
-            $local = $this->localPartParsed;
+        } elseif (self::isAtextDotAtom($localValue)) {
+            $local = $localValue;
         } else {
-            $local = '"' . addcslashes($this->localPartParsed, '"\\') . '"';
+            $local = '"' . addcslashes($localValue, '"\\') . '"';
         }
 
         $addrSpec = $local . '@' . $this->domainPart;
@@ -180,9 +185,16 @@ final class ParsedEmailAddress implements \Stringable
             return $addrSpec;
         }
 
-        $name = self::isPhraseAtoms($this->nameParsed)
+        // Unless validateDisplayNamePhrase is on, a display name may carry a bare
+        // backslash outside quotes, which is literal; decode only when every
+        // backslash sits inside a quoted-string.
+        $nameValue = self::hasUnquotedBackslash($this->name)
             ? $this->nameParsed
-            : '"' . addcslashes($this->nameParsed, '"\\') . '"';
+            : self::decodeQuotedPairs($this->nameParsed);
+
+        $name = self::isPhraseAtoms($nameValue)
+            ? $nameValue
+            : '"' . addcslashes($nameValue, '"\\') . '"';
 
         return $name . ' <' . $addrSpec . '>';
     }
@@ -197,6 +209,32 @@ final class ParsedEmailAddress implements \Stringable
     public function __toString(): string
     {
         return $this->invalid ? '' : $this->simpleAddress;
+    }
+
+    /** RFC 5322 §3.2.1 quoted-pair: a backslash followed by any character stands for that character. */
+    private static function decodeQuotedPairs(string $s): string
+    {
+        return str_contains($s, '\\') ? (string) preg_replace('/\\\\(.)/s', '$1', $s) : $s;
+    }
+
+    /** True when $raw has a backslash outside any quoted-string. */
+    private static function hasUnquotedBackslash(string $raw): bool
+    {
+        $inQuote = false;
+        $len = strlen($raw);
+        for ($i = 0; $i < $len; $i++) {
+            $c = $raw[$i];
+            if ($c === '\\') {
+                if (!$inQuote) {
+                    return true;
+                }
+                $i++;
+            } elseif ($c === '"') {
+                $inQuote = !$inQuote;
+            }
+        }
+
+        return false;
     }
 
     /**

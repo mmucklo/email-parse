@@ -460,9 +460,19 @@ class ParseTest extends \PHPUnit\Framework\TestCase
      */
     public function testRejectTrailingDotOption(): void
     {
-        $this->assertFalse((new Parse(null, ParseOptions::rfc5322()))->parseSingle('test@iana.org.')->invalid);
-        $rej = new Parse(null, ParseOptions::rfc5322()->withRejectTrailingDot(true));
-        $this->assertSame(\Email\ParseErrorCode::TrailingDotNotAllowed, $rej->parseSingle('test@iana.org.')->invalidReasonCode);
+        // RFC 5321 §4.1.2 Domain and RFC 5322 dot-atom have no root-label dot: the
+        // RFC presets reject it; opting out restores the lenient strip.
+        foreach ([ParseOptions::rfc5321(), ParseOptions::rfc5322(), ParseOptions::rfc6531()] as $opts) {
+            $this->assertSame(
+                \Email\ParseErrorCode::TrailingDotNotAllowed,
+                (new Parse(null, $opts))->parseSingle('test@iana.org.')->invalidReasonCode,
+            );
+        }
+        $lenient = (new Parse(null, ParseOptions::rfc5322()->withRejectTrailingDot(false)))->parseSingle('test@iana.org.');
+        $this->assertFalse($lenient->invalid);
+        $this->assertSame('iana.org', $lenient->domain);
+        $this->assertFalse((new Parse(null, new ParseOptions()))->parseSingle('test@iana.org.')->invalid);
+        $this->assertFalse((new Parse(null, ParseOptions::rfc2822()))->parseSingle('test@iana.org.')->invalid);
     }
 
     /**
@@ -936,7 +946,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
         // Bare TLD with trailing dot stripped → single label → FqdnRequired
         $this->assertSame(
             \Email\ParseErrorCode::FqdnRequired,
-            $parser->parseSingle('user@example.')->invalidReasonCode,
+            (new Parse(null, $opts->withRejectTrailingDot(false)))->parseSingle('user@example.')->invalidReasonCode,
         );
 
         // Multi-label valid case
@@ -1754,5 +1764,85 @@ class ParseTest extends \PHPUnit\Framework\TestCase
         $blocked = $parser->parseSingle('blocked@example.com');
         $this->assertTrue($blocked->invalid, 'subclass validateLocalPart() override was not honored');
         $this->assertSame('blocked local part', $blocked->invalidReason);
+    }
+
+    /**
+     * "0" is falsy in PHP; every accumulator must be tested against '' so a "0"
+     * local part, domain, quoted word or comment is not treated as absent.
+     */
+    public function testFalsyZeroComponents(): void
+    {
+        $p = new Parse(null, ParseOptions::rfc5322());
+        $this->assertSame('0@example.com', $p->parseSingle('0@example.com')->simpleAddress);
+        $this->assertSame('0', $p->parseSingle('"0"@example.com')->localPartParsed);
+        $this->assertSame(['0'], $p->parseSingle('a(0)@example.com')->comments);
+
+        $batch = $p->parseMultiple('a@example.com, 0');
+        $this->assertFalse($batch->success);
+        $this->assertCount(2, $batch->emailAddresses);
+
+        // Domain "0" no longer skips the FQDN gate.
+        $this->assertSame(
+            \Email\ParseErrorCode::FqdnRequired,
+            (new Parse(null, ParseOptions::rfc5321()))->parseSingle('a@0')->invalidReasonCode,
+        );
+    }
+
+    /**
+     * canonical() must re-quote the decoded value: localPartParsed / nameParsed keep
+     * quoted-pairs escaped, and quoting the raw form names a different mailbox.
+     */
+    public function testCanonicalDecodesQuotedPairs(): void
+    {
+        $p = new Parse(null, ParseOptions::rfc5322());
+        $cases = [
+            '"a\"b"@example.com' => '"a\"b"@example.com',
+            '"a\\\\b"@example.com' => '"a\\\\b"@example.com',
+            '"a\bc"@example.com' => 'abc@example.com',
+            '"J \"Q\" P" <a@example.com>' => '"J \"Q\" P" <a@example.com>',
+            // A bare backslash in a phrase is literal, so it is escaped, not decoded.
+            '\ <a@example.com>' => '"\\\\" <a@example.com>',
+        ];
+        foreach ($cases as $in => $want) {
+            $c = $p->parseSingle($in)->canonical();
+            $this->assertSame($want, $c, $in);
+            $this->assertSame($c, $p->parseSingle($c)->canonical(), "canonical() is idempotent for {$in}");
+        }
+    }
+
+    /** An atom directly before a quoted word: a phrase in a display name, an error in a local part. */
+    public function testAtomBeforeQuotedWord(): void
+    {
+        $p = new Parse(null, ParseOptions::rfc5322());
+        $this->assertSame('Joe', $p->parseSingle('J"oe" <a@example.com>')->nameParsed);
+        foreach (['a""@example.com', 'a"b"@example.com', '<a"b"@example.com>'] as $in) {
+            $this->assertSame(\Email\ParseErrorCode::MisplacedQuote, $p->parseSingle($in)->invalidReasonCode, $in);
+        }
+    }
+
+    /** RFC 5322 §3.4 angle-addr must close; whitespace before '>' is CFWS, not an address end. */
+    public function testAngleAddrTermination(): void
+    {
+        $p = new Parse(null, ParseOptions::rfc5322());
+        $this->assertSame(\Email\ParseErrorCode::IncompleteAddress, $p->parseSingle('<a@example.com')->invalidReasonCode);
+        $this->assertSame('a@example.com', $p->parseSingle('<a@example.com  >')->simpleAddress);
+        $this->assertSame(\Email\ParseErrorCode::MultipleOpeningAngle, $p->parseSingle('a@[8.8.8.8]<b@example.com>')->invalidReasonCode);
+
+        // The normalizer runs only for addresses that survive validation.
+        $calls = 0;
+        $n = new Parse(null, ParseOptions::rfc5322()->withLocalPartNormalizer(function (string $l) use (&$calls): string {
+            ++$calls;
+
+            return $l;
+        }));
+        $n->parseSingle('<a@example.com');
+        $this->assertSame(0, $calls);
+    }
+
+    /** Non-strict IDNA is nontransitional, so native intl and the polyfill encode deviations alike. */
+    public function testIdnaNontransitionalWithoutStrictIdna(): void
+    {
+        $p = new Parse(null, ParseOptions::rfc5322()->withAllowUtf8Domain(true)->withIncludeDomainAscii(true));
+        $this->assertSame('xn--strae-oqa.de', $p->parseSingle('user@straße.de')->domainAscii);
     }
 }

@@ -173,6 +173,7 @@ $parser = new Parse(null, $options);
 | `allowDomainLiteral` | `true` | Allow address-literal form `[IP]` or `[IPv6:addr]` in domain (RFC 5321 §4.1.3) |
 | `requireFqdn` | `false` | Require at least two domain labels (RFC 5321 §2.3.5) |
 | `validateIpGlobalRange` | `true` | Validate IP addresses are in global range |
+| `rejectTrailingDot` | `false` | Reject a trailing root-label dot (`user@example.com.`); RFC 5321 §4.1.2 `Domain` has none. `true` in `rfc5321()`, `rfc5322()`, `rfc6531()` (v3.10+); otherwise stripped |
 | **Character Validation** | | |
 | `rejectC0Controls` | `false` | Reject C0 control characters U+0000-U+001F (RFC 5321) |
 | `rejectC1Controls` | `false` | Reject C1 control characters U+0080-U+009F (RFC 6530) |
