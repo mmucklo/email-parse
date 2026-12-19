@@ -272,7 +272,7 @@ class ParseOptions
     public static function rfc5321(): self
     {
         return new self([], [','], true, null, [' ', '	', '', '
-'], false, false, true, true, true, false, true, true, true, true, false, false, true, false);
+'], false, false, true, true, true, false, true, true, true, true, false, false, true, false, false, false, false, false, false, true);
     }
 
     /**
@@ -285,7 +285,7 @@ class ParseOptions
     public static function rfc6531(): self
     {
         return new self([], [','], true, null, [' ', '	', '', '
-'], true, false, true, true, true, true, true, true, true, true, true, true, true, true, false, true);
+'], true, false, true, true, true, true, true, true, true, true, true, true, true, true, false, true, false, false, false, true);
     }
 
     /**
@@ -301,7 +301,7 @@ class ParseOptions
     public static function rfc5322(): self
     {
         return new self([], [','], true, null, [' ', '	', '', '
-'], false, false, true, false, false, false, true, false, true, true, false, false, true, false, false, false, true);
+'], false, false, true, false, false, false, true, false, true, true, false, false, true, false, false, false, true, false, false, true);
     }
 
     /**
@@ -604,7 +604,7 @@ class ParseOptions
     // ===== Legacy deprecated setters =====
     //
     // These remain as mutating setters for the four non-readonly state fields
-    // only. They continue to work for v2.x callers; they will be removed in v4.0.
+    // only. Deprecated since v3.0 (runtime notice since v3.10); removed in v4.0.
 
     /**
      * @deprecated v3.0 — Use constructor param or withBannedChars(). Removed in v4.0.
@@ -612,6 +612,8 @@ class ParseOptions
      */
     public function setBannedChars($bannedChars): void
     {
+        trigger_deprecation('mmucklo/email-parse', '3.10', 'ParseOptions::setBannedChars() is deprecated, use the constructor or withBannedChars(). It is removed in 4.0.');
+
         $this->bannedChars = [];
         foreach ($bannedChars as $char) {
             $this->bannedChars[$char] = true;
@@ -630,6 +632,8 @@ class ParseOptions
      */
     public function setSeparators($separators): void
     {
+        trigger_deprecation('mmucklo/email-parse', '3.10', 'ParseOptions::setSeparators() is deprecated, use the constructor or withSeparators(). It is removed in 4.0.');
+
         $this->separators = [];
         foreach ($separators as $sep) {
             $this->separators[$sep] = true;
@@ -646,6 +650,8 @@ class ParseOptions
      * @param bool $value */
     public function setUseWhitespaceAsSeparator($value): void
     {
+        trigger_deprecation('mmucklo/email-parse', '3.10', 'ParseOptions::setUseWhitespaceAsSeparator() is deprecated, use the constructor or withUseWhitespaceAsSeparator(). It is removed in 4.0.');
+
         $this->useWhitespaceAsSeparator = $value;
     }
 
@@ -658,6 +664,8 @@ class ParseOptions
      * @param \Email\LengthLimits $limits */
     public function setLengthLimits($limits): void
     {
+        trigger_deprecation('mmucklo/email-parse', '3.10', 'ParseOptions::setLengthLimits() is deprecated, use the constructor or withLengthLimits(). It is removed in 4.0.');
+
         $this->lengthLimits = $limits;
     }
 
@@ -670,6 +678,8 @@ class ParseOptions
      * @param int $value */
     public function setMaxLocalPartLength($value): void
     {
+        trigger_deprecation('mmucklo/email-parse', '3.10', 'ParseOptions::setMaxLocalPartLength() is deprecated, use withLengthLimits(new LengthLimits(...)). It is removed in 4.0.');
+
         $this->lengthLimits = new LengthLimits(
             $value,
             $this->lengthLimits->maxTotalLength,
@@ -686,6 +696,8 @@ class ParseOptions
      * @param int $value */
     public function setMaxTotalLength($value): void
     {
+        trigger_deprecation('mmucklo/email-parse', '3.10', 'ParseOptions::setMaxTotalLength() is deprecated, use withLengthLimits(new LengthLimits(...)). It is removed in 4.0.');
+
         $this->lengthLimits = new LengthLimits(
             $this->lengthLimits->maxLocalPartLength,
             $value,
@@ -702,6 +714,8 @@ class ParseOptions
      * @param int $value */
     public function setMaxDomainLabelLength($value): void
     {
+        trigger_deprecation('mmucklo/email-parse', '3.10', 'ParseOptions::setMaxDomainLabelLength() is deprecated, use withLengthLimits(new LengthLimits(...)). It is removed in 4.0.');
+
         $this->lengthLimits = new LengthLimits(
             $this->lengthLimits->maxLocalPartLength,
             $this->lengthLimits->maxTotalLength,

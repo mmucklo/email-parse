@@ -4859,58 +4859,48 @@
     comments: []
 
 -
-  # Trailing dot in strict mode — stripped before validation, still valid
-  emails: 'user@example.com.'
+  # Trailing root-label dot in strict mode: RFC 5321 §4.1.2 Domain has none — rejected
+  emails: user@example.com.
   multiple: false
   rfc_mode: strict
   result:
-    address: user@example.com
-    simple_address: user@example.com
-    original_address: 'user@example.com.'
+    address: ''
+    simple_address: ''
+    original_address: user@example.com.
     name: ''
     name_parsed: ''
     local_part: user
     local_part_parsed: user
-    domain_part: example.com
-    domain: example.com
+    domain_part: example.com.
+    domain: example.com.
     domain_ascii: null
     ip: ''
-    invalid: false
-    invalid_reason: null
+    invalid: true
+    invalid_reason: 'Domain must not end with a trailing dot'
+    invalid_reason_code: trailing_dot_not_allowed
     comments: []
-
 -
-  # Trailing dot in normal mode — stripped, obs-local-part allowed
-  emails: 'user@example.com.'
+  # Trailing root-label dot in normal mode: rejected under rfc5322 (RFC 5322 dot-atom)
+  emails: user@example.com.
   multiple: false
   rfc_mode: normal
   allow_smtputf8: false
   result:
-    address: user@example.com
-    simple_address: user@example.com
-    original_address: 'user@example.com.'
+    address: ''
+    simple_address: ''
+    original_address: user@example.com.
     name: ''
     name_parsed: ''
     local_part: user
     local_part_parsed: user
-    domain_part: example.com
-    domain: example.com
+    domain_part: example.com.
+    domain: example.com.
     domain_ascii: null
     ip: ''
-    invalid: false
-    invalid_reason: null
+    invalid: true
+    invalid_reason: 'Domain must not end with a trailing dot'
+    invalid_reason_code: trailing_dot_not_allowed
     comments: []
-
-# =============================================================================
-# C0 / C1 Control Character Tests
-# RFC 5321 §4.1.2 prohibits control characters in local-parts.
-# RFC 6530 §10.1 explicitly prohibits C1 controls (U+0080–U+009F) in
-# internationalized email addresses.
-# C0 controls (U+0000–U+001F) are caught at parse time (non-atext).
-# C1 controls (valid UTF-8 but non-printable) pass the parser when
-# allowUtf8LocalPart=true and are caught in validateLocalPart().
-# =============================================================================
-
 -
   # C1 control U+0080 in strict_intl — rejectC1Controls=true catches it in validateLocalPart
   emails: "\u0080@example.com"
@@ -5151,4 +5141,329 @@
     invalid: true
     invalid_reason: "IP address invalid: '127.0.0.1' does not appear to be a valid IP address in the global range"
     invalid_reason_code: 'ip_not_in_global_range'
+    comments: []
+
+# --- 3.10: falsy "0", quoted-word placement, angle-addr termination, root-label dot ---
+
+-
+  # Local part "0" is falsy in PHP but a valid dot-atom
+  emails: 0@example.com
+  multiple: false
+  result:
+    address: 0@example.com
+    simple_address: 0@example.com
+    original_address: 0@example.com
+    name: ''
+    name_parsed: ''
+    local_part: '0'
+    local_part_parsed: '0'
+    domain_part: example.com
+    domain: example.com
+    domain_ascii: null
+    ip: ''
+    invalid: false
+    invalid_reason: null
+    invalid_reason_code: null
+    comments: []
+
+
+-
+  # Quoted local part "0" keeps its content
+  emails: '"0"@example.com'
+  multiple: false
+  rfc_mode: normal
+  allow_smtputf8: false
+  result:
+    address: '"0"@example.com'
+    simple_address: '"0"@example.com'
+    original_address: '"0"@example.com'
+    name: ''
+    name_parsed: ''
+    local_part: '"0"'
+    local_part_parsed: '0'
+    domain_part: example.com
+    domain: example.com
+    domain_ascii: null
+    ip: ''
+    invalid: false
+    invalid_reason: null
+    invalid_reason_code: null
+    comments: []
+
+
+-
+  # A trailing "0" in a batch is an incomplete address, not silently dropped
+  emails: 'a@example.com, 0'
+  multiple: true
+  result:
+    success: false
+    reason: 'Invalid email addresses'
+    email_addresses:
+      -
+        address: a@example.com
+        simple_address: a@example.com
+        original_address: a@example.com
+        name: ''
+        name_parsed: ''
+        local_part: a
+        local_part_parsed: a
+        domain_part: example.com
+        domain: example.com
+        domain_ascii: null
+        ip: ''
+        invalid: false
+        invalid_reason: null
+        invalid_reason_code: null
+        comments: []
+      -
+        address: ''
+        simple_address: ''
+        original_address: '0'
+        name: ''
+        name_parsed: ''
+        local_part: ''
+        local_part_parsed: ''
+        domain_part: ''
+        domain: ''
+        domain_ascii: null
+        ip: ''
+        invalid: true
+        invalid_reason: 'Incomplete address'
+        invalid_reason_code: incomplete_address
+        comments: []
+
+
+-
+  # Atom directly before a quoted word: local-part words join only with '.' (RFC 5322 3.4.1)
+  emails: 'a""@example.com'
+  multiple: false
+  rfc_mode: normal
+  allow_smtputf8: false
+  result:
+    address: ''
+    simple_address: ''
+    original_address: 'a""@example.com'
+    name: ''
+    name_parsed: ''
+    local_part: '""'
+    local_part_parsed: ''
+    domain_part: ''
+    domain: ''
+    domain_ascii: null
+    ip: ''
+    invalid: true
+    invalid_reason: 'A quoted string in the local part must start it or follow a dot — text cannot immediately precede it'
+    invalid_reason_code: misplaced_quote
+    comments: []
+
+
+-
+  # Atom directly before a quoted word: no silent merge into another mailbox
+  emails: 'a"b"@example.com'
+  multiple: false
+  result:
+    address: ''
+    simple_address: ''
+    original_address: 'a"b"@example.com'
+    name: ''
+    name_parsed: ''
+    local_part: '""'
+    local_part_parsed: ''
+    domain_part: ''
+    domain: ''
+    domain_ascii: null
+    ip: ''
+    invalid: true
+    invalid_reason: 'A quoted string in the local part must start it or follow a dot — text cannot immediately precede it'
+    invalid_reason_code: misplaced_quote
+    comments: []
+
+
+-
+  # Display name: atom then quoted word are two phrase words, kept in order (RFC 5322 3.2.5)
+  emails: 'J"oe" <a@example.com>'
+  multiple: false
+  rfc_mode: normal
+  allow_smtputf8: false
+  result:
+    address: '"Joe" <a@example.com>'
+    simple_address: a@example.com
+    original_address: 'J"oe" <a@example.com>'
+    name: '"Joe"'
+    name_parsed: Joe
+    local_part: a
+    local_part_parsed: a
+    domain_part: example.com
+    domain: example.com
+    domain_ascii: null
+    ip: ''
+    invalid: false
+    invalid_reason: null
+    invalid_reason_code: null
+    comments: []
+
+
+-
+  # obs-local-part inside an angle-addr keeps its leading words
+  emails: 'Name <a."b c"@example.com>'
+  multiple: false
+  rfc_mode: normal
+  allow_smtputf8: false
+  result:
+    address: 'Name <"a.b c"@example.com>'
+    simple_address: '"a.b c"@example.com'
+    original_address: 'Name <a."b c"@example.com>'
+    name: Name
+    name_parsed: Name
+    local_part: '"a.b c"'
+    local_part_parsed: 'a.b c'
+    domain_part: example.com
+    domain: example.com
+    domain_ascii: null
+    ip: ''
+    invalid: false
+    invalid_reason: null
+    invalid_reason_code: null
+    comments: []
+
+
+-
+  # Quoted word then dot inside an angle-addr is not a leading dot
+  emails: '<"x".y@example.com>'
+  multiple: false
+  rfc_mode: normal
+  allow_smtputf8: false
+  result:
+    address: '"x.y"@example.com'
+    simple_address: '"x.y"@example.com'
+    original_address: '<"x".y@example.com>'
+    name: ''
+    name_parsed: ''
+    local_part: '"x.y"'
+    local_part_parsed: x.y
+    domain_part: example.com
+    domain: example.com
+    domain_ascii: null
+    ip: ''
+    invalid: false
+    invalid_reason: null
+    invalid_reason_code: null
+    comments: []
+
+
+-
+  # Leading dot before a quoted word
+  emails: '."x"@example.com'
+  multiple: false
+  rfc_mode: normal
+  allow_smtputf8: false
+  result:
+    address: ''
+    simple_address: ''
+    original_address: '."x"@example.com'
+    name: ''
+    name_parsed: ''
+    local_part: '""'
+    local_part_parsed: ''
+    domain_part: ''
+    domain: ''
+    domain_ascii: null
+    ip: ''
+    invalid: true
+    invalid_reason: "Email address can not start with '.'"
+    invalid_reason_code: leading_dot
+    comments: []
+
+
+-
+  # Trailing dot after a quoted word in a dot-atom preset
+  emails: '"x".@example.com'
+  multiple: false
+  rfc_mode: normal
+  allow_smtputf8: false
+  result:
+    address: ''
+    simple_address: ''
+    original_address: '"x".@example.com'
+    name: ''
+    name_parsed: ''
+    local_part: '""'
+    local_part_parsed: ''
+    domain_part: ''
+    domain: ''
+    domain_ascii: null
+    ip: ''
+    invalid: true
+    invalid_reason: "Email address can not end with '.' before the '@'"
+    invalid_reason_code: local_part_contains_invalid_chars
+    comments: []
+
+
+-
+  # Unterminated angle-addr (RFC 5322 3.4)
+  emails: '<a@example.com'
+  multiple: false
+  rfc_mode: normal
+  allow_smtputf8: false
+  result:
+    address: ''
+    simple_address: ''
+    original_address: '<a@example.com'
+    name: ''
+    name_parsed: ''
+    local_part: a
+    local_part_parsed: a
+    domain_part: example.com
+    domain: example.com
+    domain_ascii: null
+    ip: ''
+    invalid: true
+    invalid_reason: "No closing angle bracket: '>'"
+    invalid_reason_code: incomplete_address
+    comments: []
+
+
+-
+  # Trailing CFWS inside an angle-addr waits for '>'
+  emails: 'Name <a@example.com  >'
+  multiple: false
+  rfc_mode: normal
+  allow_smtputf8: false
+  result:
+    address: 'Name <a@example.com>'
+    simple_address: a@example.com
+    original_address: 'Name <a@example.com  >'
+    name: Name
+    name_parsed: Name
+    local_part: a
+    local_part_parsed: a
+    domain_part: example.com
+    domain: example.com
+    domain_ascii: null
+    ip: ''
+    invalid: false
+    invalid_reason: null
+    invalid_reason_code: null
+    comments: []
+
+
+-
+  # An angle-addr cannot reopen after the domain (was ParserConfusion)
+  emails: 'a@[8.8.8.8]<b@example.com>'
+  multiple: false
+  result:
+    address: ''
+    simple_address: ''
+    original_address: 'a@[8.8.8.8]<b@example.com>'
+    name: ''
+    name_parsed: ''
+    local_part: a
+    local_part_parsed: a
+    domain_part: '[8.8.8.8]'
+    domain: ''
+    domain_ascii: null
+    ip: 8.8.8.8
+    invalid: true
+    invalid_reason: 'Email address contains multiple opening "<" (either a typo or multiple emails that need to be separated by a comma or space)'
+    invalid_reason_code: multiple_opening_angle
     comments: []
