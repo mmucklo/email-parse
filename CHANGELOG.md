@@ -12,6 +12,16 @@ Correctness release driven by exhaustive bounded verification (every input up to
 - **The RFC presets reject a trailing root-label dot.** `rfc5321()`, `rfc5322()` and `rfc6531()` now set `rejectTrailingDot`: neither RFC 5321 §4.1.2 `Domain` nor RFC 5322 dot-atom allows `user@example.com.`, which was stripped and accepted. `new ParseOptions()` and `rfc2822()` are unchanged; `->withRejectTrailingDot(false)` restores the strip.
 - **IDNA processing is nontransitional without `strictIdna` too.** `IDNA_DEFAULT` is transitional in `symfony/polyfill-intl-idn` and older ICU, so a domain with an IDNA2008 deviation character (`ß`, `ς`, ZWJ/ZWNJ) encoded differently depending on whether `ext-intl` was loaded (`straße.de` → `strasse.de` vs `xn--strae-oqa.de`). Both now give the IDNA2008 form.
 
+### Deprecated
+Every deprecation now raises a runtime `E_USER_DEPRECATED` notice through `trigger_deprecation()` (new dependency: `symfony/deprecation-contracts`), so tools such as `symfony/phpunit-bridge` list the exact call sites. This covers everything 4.0 removes or changes, so a clean run on 3.10 means the code is ready for 4.0. See [UPGRADE.md](UPGRADE.md).
+- **`ParseOptions` setters** (`setBannedChars`, `setSeparators`, `setUseWhitespaceAsSeparator`, `setLengthLimits`, `setMax*Length`): deprecated since 3.0, now with a runtime notice. Removed in 4.0.
+- **Overriding `Parse::validateLocalPart()` or `Parse::validateDomainName()`**: both become `private` in 4.0 and overrides stop being called. An override is reported once per subclass, when it is constructed. Configure validation through `ParseOptions`.
+- **Overriding `Parse::parse()`**: in 4.0 `parseSingle()`, `parseMultiple()` and `parseStream()` no longer call `parse()`, so an override stops applying to them. Reported once per subclass.
+- **`Parse::parse()`**: use `parseSingle()` / `parseMultiple()` / `parseStream()`; `->toArray()` returns the same array. Calls made by the typed methods do not raise the notice. Removed in 5.0.
+- **`Parse::getInstance()`**: use `new Parse($logger, $options)`. Removed in 5.0.
+- **`Parse::setOptions()`**: pass options to the constructor. Removed in 5.0.
+- **Chaining on `Parse::setLogger()`**: it returns `void` in 4.0 (`Psr\Log\LoggerAwareInterface`). This cannot raise a notice; split `$parser->setLogger($l)->…` into two statements.
+
 ### Fixed
 - **A `"0"` component was treated as absent.** String accumulators were tested for truthiness, and PHP treats `"0"` as false: `0@example.com` was rejected, `"0"@example.com` became `""@example.com`, `a@b.com, 0` reported success with the `0` dropped, and a domain of `0` skipped the FQDN check.
 - **`ParsedEmailAddress::canonical()` named a different mailbox for quoted-pairs.** It re-quoted `localPartParsed` / `nameParsed`, which keep quoted-pairs escaped, so `"a\"b"@x` rendered as `"a\\\"b"@x` and grew on each pass. It now decodes the value first: the output parses back to the same local part and display name, and is idempotent. `"a\bc"@x` now canonicalizes to `abc@x`.

@@ -53,13 +53,23 @@ class Parse
     /** Lazily-created intl Spoofchecker, reused across a batch (see detectConfusableDomain). */
     private ?\Spoofchecker $spoofchecker = null;
 
+    /** @var array<class-string, true> Subclasses already checked for overrides of methods 4.0 seals. */
+    private static array $checkedSubclasses = [];
+
+    /** >0 while a typed method routes through parse(), which then stays silent. */
+    private int $typedDepth = 0;
+
     /**
      * Allow Parse to be instantiated as a singleton.
+     *
+     * @deprecated 3.10 Use `new Parse($logger, $options)`. Removed in 5.0.
      *
      * @return Parse The instance
      */
     public static function getInstance(): Parse
     {
+        trigger_deprecation('mmucklo/email-parse', '3.10', 'Parse::getInstance() is deprecated, use "new Parse($logger, $options)" instead. It is removed in 5.0.');
+
         if (!self::$instance) {
             return self::$instance = new self();
         }
@@ -79,10 +89,38 @@ class Parse
     ) {
         $this->logger = $logger;
         $this->options = $options ?: new ParseOptions(['%', '!']);
+
+        if (static::class !== self::class && !isset(self::$checkedSubclasses[static::class])) {
+            self::$checkedSubclasses[static::class] = true;
+            $this->reportSealedOverrides();
+        }
+    }
+
+    /**
+     * 4.0 makes validateLocalPart()/validateDomainName() private and stops routing
+     * the typed methods through parse(), so an override silently stops taking
+     * effect there. Report it once per subclass.
+     */
+    private function reportSealedOverrides(): void
+    {
+        $class = new \ReflectionClass($this);
+        $sealed = [
+            'parse' => 'Overriding %s::parse() is deprecated: in 4.0 parseSingle(), parseMultiple() and parseStream() no longer call it. Pre-process input before calling the parser, or wrap the typed result.',
+            'validateLocalPart' => 'Overriding %s::validateLocalPart() is deprecated: it is private in 4.0 and overrides are no longer called. Configure validation through ParseOptions.',
+            'validateDomainName' => 'Overriding %s::validateDomainName() is deprecated: it is private in 4.0 and overrides are no longer called. Configure validation through ParseOptions.',
+        ];
+        foreach ($sealed as $method => $message) {
+            if ($class->getMethod($method)->getDeclaringClass()->getName() !== self::class) {
+                trigger_deprecation('mmucklo/email-parse', '3.10', $message, static::class);
+            }
+        }
     }
 
     /**
      * Allows for post-construct injection of a logger.
+     *
+     * In 4.0 this implements Psr\Log\LoggerAwareInterface and returns void:
+     * do not chain on the return value.
      *
      * @param LoggerInterface $logger PSR-3 compliant logger
      */
@@ -93,8 +131,14 @@ class Parse
         return $this;
     }
 
+    /**
+     * @deprecated 3.10 Pass options to the constructor; a parser's configuration
+     *             should not change for the life of the instance. Removed in 5.0.
+     */
     public function setOptions(ParseOptions $options): Parse
     {
+        trigger_deprecation('mmucklo/email-parse', '3.10', 'Parse::setOptions() is deprecated, pass options to the constructor instead. It is removed in 5.0.');
+
         $this->options = $options;
 
         return $this;
@@ -158,6 +202,79 @@ class Parse
     }
 
     /**
+     * Parse a single email address and return a typed value object.
+     *
+     * Recommended over {@see parse()} when you want IDE autocomplete and
+     * static-analysis friendly access to the parsed fields.
+     */
+    public function parseSingle(string $email, string $encoding = 'UTF-8'): ParsedEmailAddress
+    {
+        return ParsedEmailAddress::fromArray($this->parseTyped($email, false, $encoding));
+    }
+
+    /**
+     * Parse a list of email addresses and return a typed result.
+     *
+     * Recommended over {@see parse()} in multi-address mode for the same reasons as
+     * {@see parseSingle()}. Separator handling and per-address rules are configured
+     * via {@see ParseOptions}.
+     */
+    public function parseMultiple(string $emails, string $encoding = 'UTF-8'): ParseResult
+    {
+        /** @var array{success: bool, reason: ?string, email_addresses: array<int, array<string, mixed>>} $raw */
+        $raw = $this->parseTyped($emails, true, $encoding);
+
+        return ParseResult::fromArray($raw);
+    }
+
+    /**
+     * Lazily parse a batch of email address strings, yielding one
+     * {@see ParsedEmailAddress} per matched address.
+     *
+     * Use this when processing large batches (e.g. a CSV of mailing-list
+     * addresses) where holding every parsed result in memory is undesirable.
+     * Each item in `$input` is parsed with multi-address separator handling,
+     * so a single item may contain several comma- or whitespace-separated
+     * addresses.
+     *
+     *   foreach ($parser->parseStream($csvRows) as $addr) {
+     *       if ($addr->invalid) continue;
+     *       $repo->upsert($addr->simpleAddress);
+     *   }
+     *
+     * @param  iterable<string> $input    Each item is an address string (optionally multi-address).
+     * @param  string           $encoding Character encoding of the input strings.
+     * @return \Generator<ParsedEmailAddress>
+     */
+    public function parseStream(iterable $input, string $encoding = 'UTF-8'): \Generator
+    {
+        foreach ($input as $emails) {
+            $result = $this->parseTyped((string) $emails, true, $encoding);
+            foreach ($result['email_addresses'] as $address) {
+                yield ParsedEmailAddress::fromArray($address);
+            }
+        }
+    }
+
+    /**
+     * The typed methods still dispatch through parse() in 3.x (so a subclass
+     * override keeps applying); the depth counter keeps that internal call from
+     * raising parse()'s own deprecation notice.
+     *
+     * @return array<string, mixed>
+     */
+    private function parseTyped(string $emails, bool $multiple, string $encoding): array
+    {
+        ++$this->typedDepth;
+
+        try {
+            return $this->parse($emails, $multiple, $encoding);
+        } finally {
+            --$this->typedDepth;
+        }
+    }
+
+    /**
      * Parses a list of 1 to n email addresses separated by space or comma.
      *
      * Compliance level is controlled by the ParseOptions passed to the constructor:
@@ -179,6 +296,9 @@ class Parse
      *  this.is.an.address@xyz.com
      *  how-about-an-ip@[8.8.8.8]
      *  how-about-comments(this is a comment!!)@xyz.com
+     *
+     * @deprecated 3.10 Use parseSingle(), parseMultiple() or parseStream(); call
+     *             ->toArray() on the result for this array shape. Removed in 5.0.
      *
      * @param string $emails   List of email addresses separated by comma or space if multiple
      * @param bool   $multiple (optional, default: true) Whether to parse for multiple email addresses or not
@@ -215,63 +335,12 @@ class Parse
      *               'invalid_reason_code' => ParseErrorCode|null, 'comments' => array)
      *               endif;
      */
-    /**
-     * Parse a single email address and return a typed value object.
-     *
-     * Recommended over {@see parse()} when you want IDE autocomplete and
-     * static-analysis friendly access to the parsed fields.
-     */
-    public function parseSingle(string $email, string $encoding = 'UTF-8'): ParsedEmailAddress
-    {
-        return ParsedEmailAddress::fromArray($this->parse($email, false, $encoding));
-    }
-
-    /**
-     * Parse a list of email addresses and return a typed result.
-     *
-     * Recommended over {@see parse()} in multi-address mode for the same reasons as
-     * {@see parseSingle()}. Separator handling and per-address rules are configured
-     * via {@see ParseOptions}.
-     */
-    public function parseMultiple(string $emails, string $encoding = 'UTF-8'): ParseResult
-    {
-        /** @var array{success: bool, reason: ?string, email_addresses: array<int, array<string, mixed>>} $raw */
-        $raw = $this->parse($emails, true, $encoding);
-
-        return ParseResult::fromArray($raw);
-    }
-
-    /**
-     * Lazily parse a batch of email address strings, yielding one
-     * {@see ParsedEmailAddress} per matched address.
-     *
-     * Use this when processing large batches (e.g. a CSV of mailing-list
-     * addresses) where holding every parsed result in memory is undesirable.
-     * Each item in `$input` is parsed with multi-address separator handling,
-     * so a single item may contain several comma- or whitespace-separated
-     * addresses.
-     *
-     *   foreach ($parser->parseStream($csvRows) as $addr) {
-     *       if ($addr->invalid) continue;
-     *       $repo->upsert($addr->simpleAddress);
-     *   }
-     *
-     * @param  iterable<string> $input    Each item is an address string (optionally multi-address).
-     * @param  string           $encoding Character encoding of the input strings.
-     * @return \Generator<ParsedEmailAddress>
-     */
-    public function parseStream(iterable $input, string $encoding = 'UTF-8'): \Generator
-    {
-        foreach ($input as $emails) {
-            $result = $this->parse((string) $emails, true, $encoding);
-            foreach ($result['email_addresses'] as $address) {
-                yield ParsedEmailAddress::fromArray($address);
-            }
-        }
-    }
-
     public function parse(string $emails, bool $multiple = true, string $encoding = 'UTF-8'): array
     {
+        if ($this->typedDepth === 0) {
+            trigger_deprecation('mmucklo/email-parse', '3.10', 'Parse::parse() is deprecated, use parseSingle(), parseMultiple() or parseStream() instead (->toArray() returns the same array). It is removed in 5.0.');
+        }
+
         $emailAddresses = [];
 
         // Per-parse accumulator. A fresh instance (never an instance property)
@@ -1483,8 +1552,9 @@ class Parse
      *
      * @deprecated 3.9.0 Not a supported extension point going forward — customize
      *             validation through ParseOptions, not by overriding this. Kept
-     *             with its original array signature for backward compatibility
-     *             and removed in 4.0. Receives the accumulator keys it reads:
+     *             with its original array signature for backward compatibility;
+     *             private in 4.0, where overrides are no longer called (an
+     *             override raises a runtime notice since 3.10). Receives the accumulator keys it reads:
      *             `local_part_parsed` (string) and `local_part_quoted` (bool).
      *
      * @param array{local_part_parsed: string, local_part_quoted: bool} $emailAddress
@@ -1690,6 +1760,9 @@ class Parse
      *     with a letter only, permitting labels that start with a digit.
      *
      * @param string $domain The ASCII domain name to validate (after punycode conversion)
+     *
+     * @deprecated 3.10 Not an extension point: private in 4.0, where overrides are
+     *             no longer called. Configure validation through ParseOptions.
      *
      * @return array{valid: bool, reason?: string, code?: ParseErrorCode}
      */

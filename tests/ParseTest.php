@@ -1845,4 +1845,81 @@ class ParseTest extends \PHPUnit\Framework\TestCase
         $p = new Parse(null, ParseOptions::rfc5322()->withAllowUtf8Domain(true)->withIncludeDomainAscii(true));
         $this->assertSame('xn--strae-oqa.de', $p->parseSingle('user@straße.de')->domainAscii);
     }
+
+    /** @return list<string> E_USER_DEPRECATED messages raised while running $fn */
+    private function captureDeprecations(callable $fn): array
+    {
+        $seen = [];
+        set_error_handler(static function (int $no, string $msg) use (&$seen): bool {
+            $seen[] = $msg;
+
+            return true;
+        }, E_USER_DEPRECATED);
+
+        try {
+            $fn();
+        } finally {
+            restore_error_handler();
+        }
+
+        return $seen;
+    }
+
+    /** The typed API routes through parse() internally but must not raise its notice. */
+    public function testTypedMethodsRaiseNoDeprecation(): void
+    {
+        $p = new Parse(null, ParseOptions::rfc5322());
+        $this->assertSame([], $this->captureDeprecations(static function () use ($p): void {
+            $p->parseSingle('a@example.com');
+            $p->parseMultiple('a@example.com, b@example.com');
+            iterator_to_array($p->parseStream(['a@example.com']));
+        }));
+    }
+
+    public function testDeprecatedEntryPointsNotify(): void
+    {
+        $p = new Parse(null, ParseOptions::rfc5322());
+        $calls = [
+            'Parse::parse()' => static fn () => $p->parse('a@example.com'),
+            'Parse::getInstance()' => static fn () => Parse::getInstance(),
+            'Parse::setOptions()' => static fn () => $p->setOptions(ParseOptions::rfc5322()),
+            'ParseOptions::setBannedChars()' => static fn () => (new ParseOptions())->setBannedChars(['%']),
+            'ParseOptions::setSeparators()' => static fn () => (new ParseOptions())->setSeparators([',']),
+            'ParseOptions::setUseWhitespaceAsSeparator()' => static fn () => (new ParseOptions())->setUseWhitespaceAsSeparator(false),
+            'ParseOptions::setLengthLimits()' => static fn () => (new ParseOptions())->setLengthLimits(\Email\LengthLimits::createDefault()),
+            'ParseOptions::setMaxLocalPartLength()' => static fn () => (new ParseOptions())->setMaxLocalPartLength(64),
+            'ParseOptions::setMaxTotalLength()' => static fn () => (new ParseOptions())->setMaxTotalLength(254),
+            'ParseOptions::setMaxDomainLabelLength()' => static fn () => (new ParseOptions())->setMaxDomainLabelLength(63),
+        ];
+        foreach ($calls as $name => $call) {
+            $seen = $this->captureDeprecations($call);
+            $this->assertCount(1, $seen, $name);
+            $this->assertStringContainsString($name . ' is deprecated', $seen[0]);
+        }
+    }
+
+    /** Overrides that 4.0 stops honoring are reported once per subclass, at construction. */
+    public function testSealedOverridesReportedOncePerSubclass(): void
+    {
+        $make = static fn () => new class () extends Parse {
+            protected function validateDomainName(string $domain): array
+            {
+                return parent::validateDomainName($domain);
+            }
+
+            /** @return array<string, mixed> */
+            public function parse(string $emails, bool $multiple = true, string $encoding = 'UTF-8'): array
+            {
+                return parent::parse($emails, $multiple, $encoding);
+            }
+        };
+        $first = $this->captureDeprecations($make);
+        $this->assertCount(2, $first);
+        $this->assertStringContainsString('::parse() is deprecated', $first[0]);
+        $this->assertStringContainsString('::validateDomainName() is deprecated', $first[1]);
+        $this->assertSame([], $this->captureDeprecations($make));
+
+        // A plain subclass with no such override stays silent.
+        $this->assertSame([], $this->captureDeprecations(static fn () => new class () extends Parse {}));
+    }
 }
