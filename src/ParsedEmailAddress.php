@@ -239,12 +239,16 @@ final class ParsedEmailAddress implements \Stringable
 
     /**
      * True when the string conforms to RFC 5322 §3.2.3 dot-atom-text
-     * (1*atext *("." 1*atext)) — i.e. can appear unquoted in an addr-spec.
+     * (1*atext *("." 1*atext), atext per RFC 6532 §3.2) — i.e. can appear
+     * unquoted in an addr-spec.
      */
     private static function isAtextDotAtom(string $s): bool
     {
+        // RFC 6532 §3.2: atext includes UTF8-non-ascii. Matched bytewise (no /u) so
+        // input the parser accepted unquoted is never quoted, which would add two
+        // octets and can push a 64-octet local part past RFC 5321 §4.5.3.1.1.
         return (bool) preg_match(
-            "/^[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~]+(?:\\.[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~]+)*\$/",
+            "/^[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~\\x80-\\xFF]+(?:\\.[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~\\x80-\\xFF]+)*\$/",
             $s,
         );
     }

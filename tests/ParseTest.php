@@ -1789,6 +1789,24 @@ class ParseTest extends \PHPUnit\Framework\TestCase
     }
 
     /**
+     * RFC 6532 §3.2: UTF-8 is atext, so canonical() leaves a UTF-8 local part
+     * unquoted. Quoting it added two octets, and a 64-octet local part then
+     * failed RFC 5321 §4.5.3.1.1 on re-parse (found by the fuzzing seeds).
+     */
+    public function testCanonicalKeepsUtf8LocalPartUnquoted(): void
+    {
+        $email = str_repeat('é', 32) . '@example.com';
+        foreach ([new ParseOptions(), ParseOptions::rfc6531()] as $opts) {
+            $parser = new Parse(null, $opts);
+            $parsed = $parser->parseSingle($email);
+            $this->assertFalse($parsed->invalid);
+            $this->assertSame($email, $parsed->canonical());
+            $this->assertFalse($parser->parseSingle($parsed->canonical())->invalid);
+        }
+        $this->assertSame('"é x"@example.com', (new Parse(null, ParseOptions::rfc6531()))->parseSingle('"é x"@example.com')->canonical());
+    }
+
+    /**
      * canonical() must re-quote the decoded value: localPartParsed / nameParsed keep
      * quoted-pairs escaped, and quoting the raw form names a different mailbox.
      */
