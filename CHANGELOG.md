@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 Correctness release driven by exhaustive bounded verification (every input up to a fixed length over representative character classes, checked against an RFC 5322 grammar oracle and round-trip invariants). **Heads-up:** a few malformed forms that were accepted are now rejected (see Changed and Fixed), and the RFC presets now reject a trailing root-label dot.
 
+### Added
+- Coverage-guided fuzzing (`composer fuzz`, nikic/php-fuzzer). The target checks, for every input and preset, that the array, typed and stream APIs agree, that a reused parser keeps no state, that `simpleAddress` re-parses to itself, that `canonical()` re-parses to the same mailbox and is idempotent, and the RFC 5321 length limits. `tests/FuzzRegressionTest.php` replays the seeds and every saved finding.
+
 ### Changed
 - **The RFC presets reject a trailing root-label dot.** `rfc5321()`, `rfc5322()` and `rfc6531()` now set `rejectTrailingDot`: neither RFC 5321 §4.1.2 `Domain` nor RFC 5322 dot-atom allows `user@example.com.`, which was stripped and accepted. `new ParseOptions()` and `rfc2822()` are unchanged; `->withRejectTrailingDot(false)` restores the strip.
 - **IDNA processing is nontransitional without `strictIdna` too.** `IDNA_DEFAULT` is transitional in `symfony/polyfill-intl-idn` and older ICU, so a domain with an IDNA2008 deviation character (`ß`, `ς`, ZWJ/ZWNJ) encoded differently depending on whether `ext-intl` was loaded (`straße.de` → `strasse.de` vs `xn--strae-oqa.de`). Both now give the IDNA2008 form.

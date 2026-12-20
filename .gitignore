@@ -23,3 +23,8 @@ infection-summary.log
 
 # phpbench local storage (machine-specific wall-clock times; not portable)
 .phpbench/
+
+# php-fuzzer working corpus and crash output (seeds and regressions are committed)
+fuzz/corpus/
+crash-*.txt
+minimized-*.txt
