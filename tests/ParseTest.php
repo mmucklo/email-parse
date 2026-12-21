@@ -5,8 +5,11 @@ namespace Email\Tests;
 require_once __DIR__.'/../vendor/autoload.php';
 require_once __DIR__.'/../src/Parse.php';
 
+use Email\LengthLimits;
 use Email\Parse;
+use Email\ParseErrorCode;
 use Email\ParseOptions;
+use Psr\Log\AbstractLogger;
 
 class ParseTest extends \PHPUnit\Framework\TestCase
 {
@@ -1939,5 +1942,118 @@ class ParseTest extends \PHPUnit\Framework\TestCase
 
         // A plain subclass with no such override stays silent.
         $this->assertSame([], $this->captureDeprecations(static fn () => new class () extends Parse {}));
+    }
+
+    /** The typed-call depth unwinds after each call, including one that throws. */
+    public function testTypedDepthUnwindsSoDirectParseStillNotifies(): void
+    {
+        $p = new Parse(null, ParseOptions::rfc5322());
+        $p->parseSingle('a@example.com');
+        $this->assertCount(1, $this->captureDeprecations(static fn () => $p->parse('a@example.com')));
+
+        $throwing = null;
+        $this->captureDeprecations(static function () use (&$throwing): void {
+            $throwing = new class () extends Parse {
+                public bool $fail = true;
+
+                /** @return array<string, mixed> */
+                public function parse(string $emails, bool $multiple = true, string $encoding = 'UTF-8'): array
+                {
+                    if ($this->fail) {
+                        $this->fail = false;
+
+                        throw new \RuntimeException('boom');
+                    }
+
+                    return parent::parse($emails, $multiple, $encoding);
+                }
+            };
+        });
+
+        $this->assertNotNull($throwing);
+
+        try {
+            $throwing->parseSingle('a@example.com');
+            $this->fail('expected exception');
+        } catch (\RuntimeException) {
+        }
+        $this->assertCount(1, $this->captureDeprecations(static fn () => $throwing->parse('a@example.com')));
+    }
+
+    /** new Parse() with no options bans '%' and '!'; an explicit legacy ParseOptions does not. */
+    public function testDefaultParserBansPercentAndBang(): void
+    {
+        foreach (['a%b@example.com', 'a!b@example.com'] as $in) {
+            $r = (new Parse())->parseSingle($in);
+            $this->assertTrue($r->invalid, $in);
+            $this->assertSame(ParseErrorCode::CharacterNotAllowed, $r->invalidReasonCode, $in);
+        }
+        $this->assertFalse((new Parse(null, new ParseOptions()))->parseSingle('a%b@example.com')->invalid);
+    }
+
+    /** parse() defaults to $multiple = true and returns the multi-address shape. */
+    public function testParseDefaultsToMultiple(): void
+    {
+        $p = new Parse(null, ParseOptions::rfc5322());
+        $result = [];
+        $this->captureDeprecations(static function () use ($p, &$result): void {
+            $result = $p->parse('a@example.com b@example.com');
+        });
+        $this->assertTrue($result['success']);
+        $this->assertCount(2, $result['email_addresses']);
+    }
+
+    public function testWithUseWhitespaceAsSeparatorAppliesValue(): void
+    {
+        $off = (new ParseOptions())->withUseWhitespaceAsSeparator(false);
+        $this->assertFalse($off->getUseWhitespaceAsSeparator());
+        $this->assertTrue($off->withUseWhitespaceAsSeparator(true)->getUseWhitespaceAsSeparator());
+
+        $r = (new Parse(null, $off))->parseMultiple('a@example.com b@example.com');
+        $this->assertFalse($r->success);
+        $this->assertCount(1, $r->emailAddresses);
+    }
+
+    /** RFC 5321 §4.5.3.1.2: a domain may be 255 octets, not 256. */
+    public function testDomainLengthBoundary(): void
+    {
+        $l = str_repeat('a', 63);
+        $d255 = "$l.$l.$l." . str_repeat('b', 61) . '.c';
+        $this->assertSame(255, strlen($d255));
+        $p = new Parse(null, ParseOptions::rfc5322()->withLengthLimits(new LengthLimits(64, 1000, 63)));
+        $this->assertFalse($p->parseSingle("a@$d255")->invalid);
+        $r = $p->parseSingle("a@x$d255");
+        $this->assertSame(ParseErrorCode::DomainTooLong, $r->invalidReasonCode);
+    }
+
+    /** toJson() adds no flags by default and returns '{}' when the data cannot be encoded. */
+    public function testToJsonDefaultsAndUnencodableFallback(): void
+    {
+        $p = new Parse(null, new ParseOptions());
+        $addr = $p->parseSingle('<x> a@example.com');
+        $this->assertStringContainsString('"original_address":"<x> a@example.com"', $addr->toJson());
+        $this->assertStringNotContainsString("\n", $addr->toJson());
+        $this->assertStringContainsString('"success":false', $p->parseMultiple('<x>')->toJson());
+
+        $this->assertSame('{}', $p->parseSingle("\xff@example.com")->toJson());
+        $this->assertSame('{}', $p->parseMultiple("\xff@example.com")->toJson());
+    }
+
+    /** Invalid addresses are reported to the PSR-3 logger at debug level. */
+    public function testInvalidAddressIsLogged(): void
+    {
+        $logger = new class () extends AbstractLogger {
+            /** @var list<array{mixed, string}> */
+            public array $records = [];
+
+            public function log($level, \Stringable|string $message, array $context = []): void
+            {
+                $this->records[] = [$level, (string) $message];
+            }
+        };
+        (new Parse($logger, ParseOptions::rfc5322()))->parseSingle('a@@example.com');
+        $this->assertNotEmpty($logger->records);
+        $this->assertSame('debug', $logger->records[0][0]);
+        $this->assertStringContainsString('invalid', $logger->records[0][1]);
     }
 }
