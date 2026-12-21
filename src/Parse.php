@@ -109,9 +109,12 @@ class Parse
             'validateLocalPart' => 'Overriding %s::validateLocalPart() is deprecated: it is private in 4.0 and overrides are no longer called. Configure validation through ParseOptions.',
             'validateDomainName' => 'Overriding %s::validateDomainName() is deprecated: it is private in 4.0 and overrides are no longer called. Configure validation through ParseOptions.',
         ];
+        // An anonymous class name carries "\0<file>:<line>"; trigger_error() before
+        // PHP 8.4 truncates its message at the NUL, losing the explanation.
+        $name = strstr(static::class, "\0", true) ?: static::class;
         foreach ($sealed as $method => $message) {
             if ($class->getMethod($method)->getDeclaringClass()->getName() !== self::class) {
-                trigger_deprecation('mmucklo/email-parse', '3.10', $message, static::class);
+                trigger_deprecation('mmucklo/email-parse', '3.10', $message, $name);
             }
         }
     }

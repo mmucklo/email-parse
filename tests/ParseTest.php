@@ -1941,6 +1941,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
         $this->assertCount(2, $first);
         $this->assertStringContainsString('::parse() is deprecated', $first[0]);
         $this->assertStringContainsString('::validateDomainName() is deprecated', $first[1]);
+        $this->assertStringNotContainsString("\0", $first[0]);
         $this->assertSame([], $this->captureDeprecations($make));
 
         // A plain subclass with no such override stays silent.
