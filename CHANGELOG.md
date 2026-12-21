@@ -6,9 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-Correctness release driven by exhaustive bounded verification (every input up to a fixed length over representative character classes, checked against an RFC 5322 grammar oracle and round-trip invariants). **Heads-up:** a few malformed forms that were accepted are now rejected (see Changed and Fixed), and the RFC presets now reject a trailing root-label dot.
+Correctness release driven by exhaustive bounded verification (every input up to a fixed length over representative character classes, checked against an RFC 5322 grammar oracle and round-trip invariants). **Heads-up:** a few malformed forms that were accepted are now rejected (see Changed and Fixed), and the RFC presets now reject a trailing root-label dot, and `rfc5321()`, `rfc5322()` and `rfc2822()` reject U-label domains.
 
 ### Added
+- `ParseErrorCode::QuotedStringNotAllowed`, `DomainLiteralNotAllowed` and `Utf8NotAllowedInDomain` (severity Warning), raised by the rules below.
 - Coverage-guided fuzzing (`composer fuzz`, nikic/php-fuzzer). The target checks, for every input and preset, that the array, typed and stream APIs agree, that a reused parser keeps no state, that `simpleAddress` re-parses to itself, that `canonical()` re-parses to the same mailbox and is idempotent, and the RFC 5321 length limits. `tests/FuzzRegressionTest.php` replays the seeds and every saved finding.
 
 ### Changed
@@ -26,6 +27,7 @@ Every deprecation now raises a runtime `E_USER_DEPRECATED` notice through `trigg
 - **Chaining on `Parse::setLogger()`**: it returns `void` in 4.0 (`Psr\Log\LoggerAwareInterface`). This cannot raise a notice; split `$parser->setLogger($l)->…` into two statements.
 
 ### Fixed
+- **`allowQuotedString`, `allowDomainLiteral` and `allowUtf8Domain` had no effect.** The rules were documented, set by every preset and settable with `withX()`, but the parser never read them. They are now enforced. `allowQuotedString` and `allowDomainLiteral` are on in every preset, so presets are unaffected. `allowUtf8Domain` is off in `rfc5321()`, `rfc5322()` and `rfc2822()`, which now reject `user@münchen.de` (`Utf8NotAllowedInDomain`): RFC 5321 §4.1.2 `Domain` is ASCII. Use `rfc6531()`, the A-label form (`xn--mnchen-3ya.de`), or `->withAllowUtf8Domain(true)`. With `allowDomainLiteral` off, a bare dotted quad (`user@192.0.2.1`), which the parser stores as a literal, is rejected too.
 - **A `"0"` component was treated as absent.** String accumulators were tested for truthiness, and PHP treats `"0"` as false: `0@example.com` was rejected, `"0"@example.com` became `""@example.com`, `a@b.com, 0` reported success with the `0` dropped, and a domain of `0` skipped the FQDN check.
 - **`ParsedEmailAddress::canonical()` named a different mailbox for quoted-pairs.** It re-quoted `localPartParsed` / `nameParsed`, which keep quoted-pairs escaped, so `"a\"b"@x` rendered as `"a\\\"b"@x` and grew on each pass. It now decodes the value first: the output parses back to the same local part and display name, and is idempotent. `"a\bc"@x` now canonicalizes to `abc@x`.
 - **`canonical()` quoted UTF-8 local parts.** RFC 6532 §3.2 makes UTF-8 atext, so `é@x` is a dot-atom, but `canonical()` rendered `"é"@x`. The two added octets could push a 64-octet local part past the RFC 5321 limit, so the canonical form no longer parsed. It now leaves such local parts unquoted (found by the new fuzzing seeds).

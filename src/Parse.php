@@ -1307,6 +1307,12 @@ class Parse
                 $ctx->invalid_reason = 'Confusion during parsing';
                 $ctx->invalid_reason_code = Err::ParserConfusion;
                 $this->log('error', "Email\\Parse->addAddress - both an IP address '{$ctx->ip}' and a domain '{$ctx->domain}' found for the email address '{$ctx->original_address}'\n");
+            } elseif ($ctx->ip !== '' && !$this->options->allowDomainLiteral) {
+                // RFC 5321 §4.1.3 address-literal, disabled by allowDomainLiteral. A bare
+                // dotted quad is stored as a literal too, so it is rejected the same way.
+                $ctx->invalid = true;
+                $ctx->invalid_reason = 'Domain literal not allowed: [' . $ctx->ip . ']';
+                $ctx->invalid_reason_code = Err::DomainLiteralNotAllowed;
             } elseif ($ctx->ip !== '') {
                 if (filter_var($ctx->ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
                     if ($this->options->validateIpGlobalRange && !$this->validateIpGlobalRange($ctx->ip, FILTER_FLAG_IPV4)) {
@@ -1345,6 +1351,12 @@ class Parse
                         $ctx->domain = substr($ctx->domain, 0, -1);
                     }
                 }
+            }
+            // RFC 5321 §4.1.2 Domain is ASCII; U-labels need RFC 6531 (allowUtf8Domain).
+            if (!$ctx->invalid && !$this->options->allowUtf8Domain && preg_match('/[\x80-\xFF]/', $ctx->domain)) {
+                $ctx->invalid = true;
+                $ctx->invalid_reason = "UTF-8 characters not allowed in domain: {$ctx->domain}";
+                $ctx->invalid_reason_code = Err::Utf8NotAllowedInDomain;
             }
             if (!$ctx->invalid && $ctx->domain !== '') {
                 // NFC-normalize internationalized domain before punycode conversion
@@ -1575,6 +1587,9 @@ class Parse
 
         // Quoted-string content validation (RFC 5321 §4.1.2 qtextSMTP, RFC 5322 §3.2.4 qtext)
         if ($quoted) {
+            if (!$opts->allowQuotedString) {
+                return ['valid' => false, 'reason' => 'Quoted local part not allowed', 'code' => Err::QuotedStringNotAllowed, 'normalized' => null];
+            }
             if ($opts->rejectEmptyQuotedLocalPart && $localPart === '') {
                 return ['valid' => false, 'reason' => 'Empty quoted local part not allowed', 'code' => Err::EmptyQuotedLocalPart, 'normalized' => null];
             }
