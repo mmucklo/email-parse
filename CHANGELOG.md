@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-Correctness release driven by exhaustive bounded verification (every input up to a fixed length over representative character classes, checked against an RFC 5322 grammar oracle and round-trip invariants). **Heads-up:** a few malformed forms that were accepted are now rejected (see Changed and Fixed), and the RFC presets now reject a trailing root-label dot, and `rfc5321()`, `rfc5322()` and `rfc2822()` reject U-label domains.
+Correctness release driven by exhaustive bounded verification (every input up to a fixed length over representative character classes, checked against an RFC 5322 grammar oracle and round-trip invariants). **Heads-up:** a few malformed forms that were accepted are now rejected (see Changed and Fixed), the RFC presets now reject a trailing root-label dot, and `rfc5321()`, `rfc5322()` and `rfc2822()` reject U-label domains.
 
 ### Added
 - `ParseErrorCode::QuotedStringNotAllowed`, `DomainLiteralNotAllowed` and `Utf8NotAllowedInDomain` (severity Warning), raised by the rules below.
