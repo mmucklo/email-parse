@@ -177,6 +177,12 @@ final class ParseErrorCode implements \JsonSerializable
         return self::instance('LocalPartTooLong', 'local_part_too_long');
     }
 
+    /** Quoted-string local-part (RFC 5322 §3.2.4) when `allowQuotedString = false`. */
+    public static function QuotedStringNotAllowed(): self
+    {
+        return self::instance('QuotedStringNotAllowed', 'quoted_string_not_allowed');
+    }
+
     public static function EmptyQuotedLocalPart(): self
     {
         return self::instance('EmptyQuotedLocalPart', 'empty_quoted_local_part');
@@ -252,9 +258,21 @@ final class ParseErrorCode implements \JsonSerializable
         return self::instance('TrailingDotNotAllowed', 'trailing_dot_not_allowed');
     }
 
+    /** U-label (non-ASCII) domain when `allowUtf8Domain = false` (RFC 5321 §4.1.2 Domain is ASCII). */
+    public static function Utf8NotAllowedInDomain(): self
+    {
+        return self::instance('Utf8NotAllowedInDomain', 'utf8_not_allowed_in_domain');
+    }
+
     public static function FqdnRequired(): self
     {
         return self::instance('FqdnRequired', 'fqdn_required');
+    }
+
+    /** Address-literal domain (RFC 5321 §4.1.3) when `allowDomainLiteral = false`. */
+    public static function DomainLiteralNotAllowed(): self
+    {
+        return self::instance('DomainLiteralNotAllowed', 'domain_literal_not_allowed');
     }
 
     public static function IpNotInGlobalRange(): self
@@ -323,6 +341,7 @@ final class ParseErrorCode implements \JsonSerializable
             self::LocalPartCannotBeNormalized(),
             self::LocalPartContainsInvalidChars(),
             self::LocalPartTooLong(),
+            self::QuotedStringNotAllowed(),
             self::EmptyQuotedLocalPart(),
             self::TrailingBackslashInQuotedString(),
             self::InvalidEscapedCharInQuotedString(),
@@ -338,7 +357,9 @@ final class ParseErrorCode implements \JsonSerializable
             self::PunycodeConversionFailed(),
             self::DomainInvalid(),
             self::TrailingDotNotAllowed(),
+            self::Utf8NotAllowedInDomain(),
             self::FqdnRequired(),
+            self::DomainLiteralNotAllowed(),
             self::IpNotInGlobalRange(),
             self::Ipv6NotInGlobalRange(),
             self::InvalidIpAddress(),
@@ -355,6 +376,9 @@ final class ParseErrorCode implements \JsonSerializable
     {
         switch ($this->value) {
             case 'utf8_not_allowed_in_local_part':
+            case 'utf8_not_allowed_in_domain':
+            case 'quoted_string_not_allowed':
+            case 'domain_literal_not_allowed':
             case 'c0_control_in_local_part':
             case 'c1_control_in_local_part':
             case 'c1_control_in_quoted_string':

@@ -6,6 +6,7 @@ require_once __DIR__.'/../vendor/autoload.php';
 require_once __DIR__.'/../src/Parse.php';
 
 use Email\Parse;
+use Email\ParseErrorCode;
 use Email\ParseOptions;
 
 class ParseTest extends \PHPUnit\Framework\TestCase
@@ -1267,6 +1268,9 @@ class ParseTest extends \PHPUnit\Framework\TestCase
         // this mapping should fail the last assertion below.
         $warning = [
             \Email\ParseErrorCode::Utf8NotAllowedInLocalPart(),
+            \Email\ParseErrorCode::Utf8NotAllowedInDomain(),
+            \Email\ParseErrorCode::QuotedStringNotAllowed(),
+            \Email\ParseErrorCode::DomainLiteralNotAllowed(),
             \Email\ParseErrorCode::C0ControlInLocalPart(),
             \Email\ParseErrorCode::C1ControlInLocalPart(),
             \Email\ParseErrorCode::C1ControlInQuotedString(),
@@ -1293,7 +1297,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
         }
 
         // Every Warning entry must be a real case (catches typos in the list above).
-        $this->assertCount(13, $warning);
+        $this->assertCount(16, $warning);
     }
 
     public function testParseStreamYieldsTypedObjects(): void
@@ -1976,5 +1980,41 @@ class ParseTest extends \PHPUnit\Framework\TestCase
         $this->assertSame([], $this->captureDeprecations(static function () {
             return new class () extends Parse {};
         }));
+    }
+
+    /**
+     * @return array<string, array{string, ParseOptions, ?ParseErrorCode}>
+     */
+    public static function gatingRulesProvider(): array
+    {
+        return [
+            'quoted, allowed' => ['"a b"@example.com', ParseOptions::rfc5322(), null],
+            'quoted, disallowed' => ['"a b"@example.com', ParseOptions::rfc5322()->withAllowQuotedString(false), ParseErrorCode::QuotedStringNotAllowed()],
+            'quoted obs word, disallowed' => ['"a".b@example.com', (new ParseOptions())->withAllowQuotedString(false), ParseErrorCode::QuotedStringNotAllowed()],
+            'unquoted, quoted disallowed' => ['a.b@example.com', ParseOptions::rfc5322()->withAllowQuotedString(false), null],
+            'literal, allowed' => ['a@[8.8.8.8]', ParseOptions::rfc5322(), null],
+            'literal, disallowed' => ['a@[8.8.8.8]', ParseOptions::rfc5322()->withAllowDomainLiteral(false), ParseErrorCode::DomainLiteralNotAllowed()],
+            'IPv6 literal, disallowed' => ['a@[IPv6:2606:4700::1]', ParseOptions::rfc5322()->withAllowDomainLiteral(false), ParseErrorCode::DomainLiteralNotAllowed()],
+            'bare dotted quad, disallowed' => ['a@8.8.8.8', ParseOptions::rfc5322()->withAllowDomainLiteral(false), ParseErrorCode::DomainLiteralNotAllowed()],
+            'U-label, rfc6531' => ['a@münchen.de', ParseOptions::rfc6531(), null],
+            'U-label, legacy' => ['a@münchen.de', new ParseOptions(), null],
+            'U-label, rfc5321' => ['a@münchen.de', ParseOptions::rfc5321(), ParseErrorCode::Utf8NotAllowedInDomain()],
+            'U-label, rfc5322' => ['a@münchen.de', ParseOptions::rfc5322(), ParseErrorCode::Utf8NotAllowedInDomain()],
+            'U-label, rfc2822' => ['a@münchen.de', ParseOptions::rfc2822(), ParseErrorCode::Utf8NotAllowedInDomain()],
+            'A-label, rfc5322' => ['a@xn--mnchen-3ya.de', ParseOptions::rfc5322(), null],
+            'U-label, rfc6531 disallowed' => ['a@münchen.de', ParseOptions::rfc6531()->withAllowUtf8Domain(false), ParseErrorCode::Utf8NotAllowedInDomain()],
+        ];
+    }
+
+    /**
+     * allowQuotedString, allowDomainLiteral and allowUtf8Domain are enforced.
+     *
+     * @dataProvider gatingRulesProvider
+     */
+    public function testGatingRulesAreEnforced(string $input, ParseOptions $options, ?ParseErrorCode $expected): void
+    {
+        $r = (new Parse(null, $options))->parseSingle($input);
+        $this->assertSame($expected !== null, $r->invalid, $input);
+        $this->assertSame($expected, $r->invalidReasonCode, $input);
     }
 }
