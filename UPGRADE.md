@@ -1,5 +1,32 @@
 # Upgrade Guide
 
+## v3.9 → v3.10
+
+v3.10 fixes parser bugs and turns on runtime deprecation notices ahead of 4.0. Public signatures are unchanged.
+
+### Behavior changes
+
+- **The RFC presets reject a trailing root-label dot.** `rfc5321()`, `rfc5322()` and `rfc6531()` now reject `user@example.com.` (`TrailingDotNotAllowed`) instead of stripping the dot. To keep the old behavior: `ParseOptions::rfc5322()->withRejectTrailingDot(false)`. `new ParseOptions()` and `rfc2822()` are unchanged.
+- **`rfc5321()`, `rfc5322()` and `rfc2822()` reject U-label domains.** `allowUtf8Domain` was off in these presets but never enforced; `user@münchen.de` is now `Utf8NotAllowedInDomain`. Use `rfc6531()`, pass the A-label form (`xn--mnchen-3ya.de`), or `ParseOptions::rfc5322()->withAllowUtf8Domain(true)`. `allowQuotedString` and `allowDomainLiteral` are enforced too; both are on in every preset.
+- **Malformed inputs that were accepted are now rejected:** an unterminated angle-addr (`<a@example.com`), an atom directly before a quoted word in a local part (`a"b"@example.com`, which parsed as `ab@example.com`), and a leading or trailing dot next to a quoted word (`."x"@…`, `"x".@…` in the dot-atom presets).
+- **Outputs that were wrong are now correct:** `0@example.com` and other `"0"` components parse; `canonical()` no longer changes the mailbox for quoted-pairs; `Name <a."b c"@example.com>` keeps the `a.` word; `J"oe" <a@b.com>` yields the display name `Joe`.
+
+### Deprecations (runtime notices)
+
+Every item below now raises an `E_USER_DEPRECATED` notice. Run your test suite with deprecations visible (for example with `symfony/phpunit-bridge`); when it is clean, the code is ready for 4.0.
+
+| Deprecated | Replacement | Removed |
+|---|---|---|
+| `$o->setBannedChars($a)` (and the other six setters) | `$o = $o->withBannedChars($a)`; for the `setMax*Length()` setters, `withLengthLimits(new LengthLimits(...))` | 4.0 |
+| Overriding `validateLocalPart()` / `validateDomainName()` | `ParseOptions` rules or `withLocalPartNormalizer()` | 4.0 (become `private`) |
+| Overriding `parse()` | Pre-process input before calling the parser, or wrap the typed result | 4.0 (typed methods stop calling it) |
+| `$parser->setLogger($l)->…` | Two statements; `setLogger()` returns `void` in 4.0 | 4.0 |
+| `$parser->parse($s, $multiple)` | `parseSingle()` / `parseMultiple()` / `parseStream()`, plus `->toArray()` for the array | 5.0 |
+| `Parse::getInstance()` | `new Parse($logger, $options)` | 5.0 |
+| `$parser->setOptions($o)` | `new Parse($logger, $o)` | 5.0 |
+
+Notices from overrides are raised once per subclass, when it is first constructed. `parseSingle()`, `parseMultiple()` and `parseStream()` call `parse()` internally in 3.x, but that internal call does not raise the `parse()` notice.
+
 ## v3.2 → v3.3
 
 v3.3 is fully additive — no breaking changes, no behavior changes for existing callers. Everything listed here is opt-in.

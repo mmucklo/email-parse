@@ -15,7 +15,7 @@ class Parse
     private const STATE_QUOTE = 1;
     private const STATE_ADDRESS = 2;
     private const STATE_COMMENT = 3;
-    private const STATE_NAME = 4;
+    // 4 was STATE_NAME: never assigned (display names accumulate in STATE_START).
     private const STATE_LOCAL_PART = 5;
     private const STATE_DOMAIN = 6;
     private const STATE_AFTER_DOMAIN = 7;
@@ -53,13 +53,23 @@ class Parse
     /** Lazily-created intl Spoofchecker, reused across a batch (see detectConfusableDomain). */
     private ?\Spoofchecker $spoofchecker = null;
 
+    /** @var array<class-string, true> Subclasses already checked for overrides of methods 4.0 seals. */
+    private static array $checkedSubclasses = [];
+
+    /** >0 while a typed method routes through parse(), which then stays silent. */
+    private int $typedDepth = 0;
+
     /**
      * Allow Parse to be instantiated as a singleton.
+     *
+     * @deprecated 3.10 Use `new Parse($logger, $options)`. Removed in 5.0.
      *
      * @return Parse The instance
      */
     public static function getInstance(): Parse
     {
+        trigger_deprecation('mmucklo/email-parse', '3.10', 'Parse::getInstance() is deprecated, use "new Parse($logger, $options)" instead. It is removed in 5.0.');
+
         if (!self::$instance) {
             return self::$instance = new self();
         }
@@ -79,10 +89,41 @@ class Parse
     ) {
         $this->logger = $logger;
         $this->options = $options ?: new ParseOptions(['%', '!']);
+
+        if (static::class !== self::class && !isset(self::$checkedSubclasses[static::class])) {
+            self::$checkedSubclasses[static::class] = true;
+            $this->reportSealedOverrides();
+        }
+    }
+
+    /**
+     * 4.0 makes validateLocalPart()/validateDomainName() private and stops routing
+     * the typed methods through parse(), so an override silently stops taking
+     * effect there. Report it once per subclass.
+     */
+    private function reportSealedOverrides(): void
+    {
+        $class = new \ReflectionClass($this);
+        $sealed = [
+            'parse' => 'Overriding %s::parse() is deprecated: in 4.0 parseSingle(), parseMultiple() and parseStream() no longer call it. Pre-process input before calling the parser, or wrap the typed result.',
+            'validateLocalPart' => 'Overriding %s::validateLocalPart() is deprecated: it is private in 4.0 and overrides are no longer called. Configure validation through ParseOptions.',
+            'validateDomainName' => 'Overriding %s::validateDomainName() is deprecated: it is private in 4.0 and overrides are no longer called. Configure validation through ParseOptions.',
+        ];
+        // An anonymous class name carries "\0<file>:<line>"; trigger_error() before
+        // PHP 8.4 truncates its message at the NUL, losing the explanation.
+        $name = strstr(static::class, "\0", true) ?: static::class;
+        foreach ($sealed as $method => $message) {
+            if ($class->getMethod($method)->getDeclaringClass()->getName() !== self::class) {
+                trigger_deprecation('mmucklo/email-parse', '3.10', $message, $name);
+            }
+        }
     }
 
     /**
      * Allows for post-construct injection of a logger.
+     *
+     * In 4.0 this implements Psr\Log\LoggerAwareInterface and returns void:
+     * do not chain on the return value.
      *
      * @param LoggerInterface $logger PSR-3 compliant logger
      */
@@ -93,8 +134,14 @@ class Parse
         return $this;
     }
 
+    /**
+     * @deprecated 3.10 Pass options to the constructor; a parser's configuration
+     *             should not change for the life of the instance. Removed in 5.0.
+     */
     public function setOptions(ParseOptions $options): Parse
     {
+        trigger_deprecation('mmucklo/email-parse', '3.10', 'Parse::setOptions() is deprecated, pass options to the constructor instead. It is removed in 5.0.');
+
         $this->options = $options;
 
         return $this;
@@ -158,6 +205,79 @@ class Parse
     }
 
     /**
+     * Parse a single email address and return a typed value object.
+     *
+     * Recommended over {@see parse()} when you want IDE autocomplete and
+     * static-analysis friendly access to the parsed fields.
+     */
+    public function parseSingle(string $email, string $encoding = 'UTF-8'): ParsedEmailAddress
+    {
+        return ParsedEmailAddress::fromArray($this->parseTyped($email, false, $encoding));
+    }
+
+    /**
+     * Parse a list of email addresses and return a typed result.
+     *
+     * Recommended over {@see parse()} in multi-address mode for the same reasons as
+     * {@see parseSingle()}. Separator handling and per-address rules are configured
+     * via {@see ParseOptions}.
+     */
+    public function parseMultiple(string $emails, string $encoding = 'UTF-8'): ParseResult
+    {
+        /** @var array{success: bool, reason: ?string, email_addresses: array<int, array<string, mixed>>} $raw */
+        $raw = $this->parseTyped($emails, true, $encoding);
+
+        return ParseResult::fromArray($raw);
+    }
+
+    /**
+     * Lazily parse a batch of email address strings, yielding one
+     * {@see ParsedEmailAddress} per matched address.
+     *
+     * Use this when processing large batches (e.g. a CSV of mailing-list
+     * addresses) where holding every parsed result in memory is undesirable.
+     * Each item in `$input` is parsed with multi-address separator handling,
+     * so a single item may contain several comma- or whitespace-separated
+     * addresses.
+     *
+     *   foreach ($parser->parseStream($csvRows) as $addr) {
+     *       if ($addr->invalid) continue;
+     *       $repo->upsert($addr->simpleAddress);
+     *   }
+     *
+     * @param  iterable<string> $input    Each item is an address string (optionally multi-address).
+     * @param  string           $encoding Character encoding of the input strings.
+     * @return \Generator<ParsedEmailAddress>
+     */
+    public function parseStream(iterable $input, string $encoding = 'UTF-8'): \Generator
+    {
+        foreach ($input as $emails) {
+            $result = $this->parseTyped((string) $emails, true, $encoding);
+            foreach ($result['email_addresses'] as $address) {
+                yield ParsedEmailAddress::fromArray($address);
+            }
+        }
+    }
+
+    /**
+     * The typed methods still dispatch through parse() in 3.x (so a subclass
+     * override keeps applying); the depth counter keeps that internal call from
+     * raising parse()'s own deprecation notice.
+     *
+     * @return array<string, mixed>
+     */
+    private function parseTyped(string $emails, bool $multiple, string $encoding): array
+    {
+        ++$this->typedDepth;
+
+        try {
+            return $this->parse($emails, $multiple, $encoding);
+        } finally {
+            --$this->typedDepth;
+        }
+    }
+
+    /**
      * Parses a list of 1 to n email addresses separated by space or comma.
      *
      * Compliance level is controlled by the ParseOptions passed to the constructor:
@@ -179,6 +299,9 @@ class Parse
      *  this.is.an.address@xyz.com
      *  how-about-an-ip@[8.8.8.8]
      *  how-about-comments(this is a comment!!)@xyz.com
+     *
+     * @deprecated 3.10 Use parseSingle(), parseMultiple() or parseStream(); call
+     *             ->toArray() on the result for this array shape. Removed in 5.0.
      *
      * @param string $emails   List of email addresses separated by comma or space if multiple
      * @param bool   $multiple (optional, default: true) Whether to parse for multiple email addresses or not
@@ -215,63 +338,12 @@ class Parse
      *               'invalid_reason_code' => ParseErrorCode|null, 'comments' => array)
      *               endif;
      */
-    /**
-     * Parse a single email address and return a typed value object.
-     *
-     * Recommended over {@see parse()} when you want IDE autocomplete and
-     * static-analysis friendly access to the parsed fields.
-     */
-    public function parseSingle(string $email, string $encoding = 'UTF-8'): ParsedEmailAddress
-    {
-        return ParsedEmailAddress::fromArray($this->parse($email, false, $encoding));
-    }
-
-    /**
-     * Parse a list of email addresses and return a typed result.
-     *
-     * Recommended over {@see parse()} in multi-address mode for the same reasons as
-     * {@see parseSingle()}. Separator handling and per-address rules are configured
-     * via {@see ParseOptions}.
-     */
-    public function parseMultiple(string $emails, string $encoding = 'UTF-8'): ParseResult
-    {
-        /** @var array{success: bool, reason: ?string, email_addresses: array<int, array<string, mixed>>} $raw */
-        $raw = $this->parse($emails, true, $encoding);
-
-        return ParseResult::fromArray($raw);
-    }
-
-    /**
-     * Lazily parse a batch of email address strings, yielding one
-     * {@see ParsedEmailAddress} per matched address.
-     *
-     * Use this when processing large batches (e.g. a CSV of mailing-list
-     * addresses) where holding every parsed result in memory is undesirable.
-     * Each item in `$input` is parsed with multi-address separator handling,
-     * so a single item may contain several comma- or whitespace-separated
-     * addresses.
-     *
-     *   foreach ($parser->parseStream($csvRows) as $addr) {
-     *       if ($addr->invalid) continue;
-     *       $repo->upsert($addr->simpleAddress);
-     *   }
-     *
-     * @param  iterable<string> $input    Each item is an address string (optionally multi-address).
-     * @param  string           $encoding Character encoding of the input strings.
-     * @return \Generator<ParsedEmailAddress>
-     */
-    public function parseStream(iterable $input, string $encoding = 'UTF-8'): \Generator
-    {
-        foreach ($input as $emails) {
-            $result = $this->parse((string) $emails, true, $encoding);
-            foreach ($result['email_addresses'] as $address) {
-                yield ParsedEmailAddress::fromArray($address);
-            }
-        }
-    }
-
     public function parse(string $emails, bool $multiple = true, string $encoding = 'UTF-8'): array
     {
+        if ($this->typedDepth === 0) {
+            trigger_deprecation('mmucklo/email-parse', '3.10', 'Parse::parse() is deprecated, use parseSingle(), parseMultiple() or parseStream() instead (->toArray() returns the same array). It is removed in 5.0.');
+        }
+
         $emailAddresses = [];
 
         // Per-parse accumulator. A fresh instance (never an instance property)
@@ -405,7 +477,7 @@ class Parse
                 self::STATE_OBS_ROUTE => ['Incomplete obs-route: missing colon before end of input', Err::IncompleteAddress],
             };
         }
-        if (!$ctx->invalid && ($ctx->address_temp || $ctx->quote_temp)) {
+        if (!$ctx->invalid && ($ctx->address_temp !== '' || $ctx->quote_temp !== '')) {
             $this->log('error', "Email\\Parse->parse - corruption during parsing - leftovers:\n\$i: {$i}\n\$ctx->address_temp: {$ctx->address_temp}\n\$ctx->quote_temp: {$ctx->quote_temp}\nEmails: {$emails}");
             $ctx->invalid = true;
             $ctx->invalid_reason = 'Incomplete address';
@@ -421,7 +493,7 @@ class Parse
         // Did we find no email addresses at all? An empty local-part only counts as
         // "no address" when it is unquoted; `""@domain` is a legitimately-empty quoted
         // local-part whose acceptance is decided later by rejectEmptyQuotedLocalPart.
-        if (!$ctx->invalid && !count($emailAddresses) && (!$ctx->original_address || (!$ctx->local_part_parsed && !$ctx->local_part_quoted))) {
+        if (!$ctx->invalid && !count($emailAddresses) && ($ctx->original_address === '' || ($ctx->local_part_parsed === '' && !$ctx->local_part_quoted))) {
             $success = false;
             $reason = 'No email addresses found';
             if (!$multiple) {
@@ -434,7 +506,7 @@ class Parse
                     $i
                 );
             }
-        } elseif ($ctx->original_address) {
+        } elseif ($ctx->original_address !== '') {
             $invalid = $this->addAddress(
                 $emailAddresses,
                 $ctx,
@@ -567,7 +639,9 @@ class Parse
             }
         } elseif ('<' == $curChar) {
             // Start of the local part
-            if (self::STATE_LOCAL_PART == $ctx->subState || self::STATE_DOMAIN == $ctx->subState) {
+            // After the domain an angle-addr cannot reopen (`a@[1.2.3.4]<b@x>`).
+            if (self::STATE_LOCAL_PART == $ctx->subState || self::STATE_DOMAIN == $ctx->subState
+                || self::STATE_AFTER_DOMAIN == $ctx->subState) {
                 $ctx->invalid = true;
                 $ctx->invalid_reason = 'Email address contains multiple opening "<" (either a typo or multiple emails that need to be separated by a comma or space)';
                 $ctx->invalid_reason_code = Err::MultipleOpeningAngle;
@@ -608,10 +682,14 @@ class Parse
                 $ctx->invalid_reason = 'Quote \'"\' found where it shouldn\'t be';
                 $ctx->invalid_reason_code = Err::MisplacedQuote;
             } else {
+                $pending = self::STATE_LOCAL_PART == $ctx->subState ? $ctx->local_part_parsed : $ctx->address_temp;
+                if ($pending !== '' && !str_ends_with($pending, '.')) {
+                    $ctx->atom_before_quote = true;
+                }
                 $ctx->state = self::STATE_QUOTE;
             }
         } elseif ('@' == $curChar) {
-            $this->handleAddressAt($ctx);
+            $this->handleAddressAt($ctx, $prevChar);
         } elseif ('[' == $curChar) {
             // A domain literal ("[...]") is the entire domain (RFC 5322 §3.4.1),
             // so '[' is only valid at the start of the domain — not in the local
@@ -637,7 +715,13 @@ class Parse
                 $ctx->invalid_reason = "Email address should not contain two dots '.' in a row";
                 $ctx->invalid_reason_code = Err::ConsecutiveDots;
             } elseif (self::STATE_LOCAL_PART == $ctx->subState) {
-                if (!$ctx->local_part_parsed && !$this->options->allowObsLocalPart) {
+                // Flush a just-closed quoted word first ("x".y): the dot follows it.
+                if ($ctx->quote_temp !== '') {
+                    $ctx->local_part_parsed .= $ctx->quote_temp;
+                    $ctx->quote_temp = '';
+                    $ctx->local_part_quoted = true;
+                }
+                if ($ctx->local_part_parsed === '' && !$ctx->local_part_quoted && !$this->options->allowObsLocalPart) {
                     // Leading dots only allowed when obs-local-part is enabled
                     $ctx->invalid = true;
                     $ctx->invalid_reason = "Email address can not start with '.'";
@@ -652,7 +736,10 @@ class Parse
                 $ctx->invalid_reason = "Stray period '.' found after domain of email address";
                 $ctx->invalid_reason_code = Err::StrayPeriodAfterDomain;
             } elseif (self::STATE_START == $ctx->subState) {
-                if ($ctx->quote_temp) {
+                if ($ctx->address_temp === '' && $ctx->quote_temp === '') {
+                    $ctx->local_leading_dot = true;
+                }
+                if ($ctx->quote_temp !== '') {
                     $ctx->address_temp .= $ctx->quote_temp;
                     $ctx->address_temp_quoted = true;
                     $ctx->quote_temp = '';
@@ -675,30 +762,23 @@ class Parse
                 $ctx->invalid_reason = "This character is not allowed in email addresses submitted (please put in quotes if needed): '{$curChar}'";
                 $ctx->invalid_reason_code = Err::CharacterNotAllowed;
             } elseif (('/' == $curChar || '|' == $curChar) &&
-            !$ctx->local_part_parsed && !$ctx->address_temp && !$ctx->quote_temp && !$ctx->name_parsed) {
+            $ctx->local_part_parsed === '' && $ctx->address_temp === '' && $ctx->quote_temp === '' && $ctx->name_parsed === '') {
                 $ctx->invalid = true;
                 $ctx->invalid_reason = "This character is not allowed at the beginning of an email address (please put in quotes if needed): '{$curChar}'";
                 $ctx->invalid_reason_code = Err::InvalidCharacterAtStart;
             } elseif (self::STATE_LOCAL_PART == $ctx->subState) {
                 // Legitimate character - Determine where to append based on the current 'substate'
 
-                if ($ctx->quote_temp) {
+                if ($ctx->quote_temp !== '') {
                     $ctx->local_part_parsed .= $ctx->quote_temp;
                     $ctx->quote_temp = '';
                     $ctx->local_part_quoted = true;
                 }
                 $ctx->local_part_parsed .= $curChar;
-            } elseif (self::STATE_NAME == $ctx->subState) {
-                if ($ctx->quote_temp) {
-                    $ctx->name_parsed .= $ctx->quote_temp;
-                    $ctx->quote_temp = '';
-                    $ctx->name_quoted = true;
-                }
-                $ctx->name_parsed .= $curChar;
             } elseif (self::STATE_DOMAIN == $ctx->subState) {
                 $ctx->domain .= $curChar;
             } else {
-                if ($ctx->quote_temp) {
+                if ($ctx->quote_temp !== '') {
                     $ctx->address_temp .= $ctx->quote_temp;
                     $ctx->address_temp_quoted = true;
                     $ctx->quote_temp = '';
@@ -761,9 +841,14 @@ class Parse
                     // Leading CFWS inside angle-addr: "<  local@domain>".
                     $cfwsAbsorbed = true;
                 }
-            } elseif (self::STATE_DOMAIN === $ctx->subState) {
-                if ($ctx->domain === '' && $ctx->ip === '') {
+            } elseif (self::STATE_DOMAIN === $ctx->subState || self::STATE_AFTER_DOMAIN === $ctx->subState) {
+                if (self::STATE_DOMAIN === $ctx->subState && $ctx->domain === '' && $ctx->ip === '') {
                     // Leading CFWS of the domain dot-atom: "local@ domain".
+                    $cfwsAbsorbed = true;
+                } elseif ($ctx->in_angle_addr) {
+                    // Trailing CFWS inside angle-addr: "<local@domain  >". The address
+                    // ends at '>', not here.
+                    $ctx->subState = self::STATE_AFTER_DOMAIN;
                     $cfwsAbsorbed = true;
                 }
             } elseif (
@@ -847,8 +932,13 @@ class Parse
      * STATE_ADDRESS '@' handling: reject a misplaced '@', start an obs-route, or
      * flush the accumulated word(s) into the local-part and enter the domain.
      */
-    private function handleAddressAt(ParseContext $ctx): void
+    private function handleAddressAt(ParseContext $ctx, ?string $prevChar): void
     {
+        // Dot placement for an unquoted local part is checked by validateLocalPart();
+        // once a quoted word is involved the local part is validated as quoted, so
+        // the word structure (word *("." word), RFC 5322 §3.4.1) is enforced here.
+        $hasQuotedWord = $ctx->quote_temp !== '' || $ctx->address_temp_quoted || $ctx->local_part_quoted;
+
         if (self::STATE_DOMAIN == $ctx->subState) {
             $ctx->invalid = true;
             $ctx->invalid_reason = "Multiple at '@' symbols in email address";
@@ -861,6 +951,20 @@ class Parse
             $ctx->invalid = true;
             $ctx->invalid_reason = "Invalid character found in email address local part: '{$ctx->special_char_in_substate}'";
             $ctx->invalid_reason_code = Err::InvalidCharacterInLocalPart;
+        } elseif ($ctx->atom_before_quote) {
+            $ctx->invalid = true;
+            $ctx->invalid_reason = 'A quoted string in the local part must start it or follow a dot — text cannot immediately precede it';
+            $ctx->invalid_reason_code = Err::MisplacedQuote;
+        } elseif ($hasQuotedWord && !$this->options->allowObsLocalPart && $ctx->local_leading_dot) {
+            $ctx->invalid = true;
+            $ctx->invalid_reason = "Email address can not start with '.'";
+            $ctx->invalid_reason_code = Err::LeadingDot;
+        } elseif ($hasQuotedWord && !$this->options->allowObsLocalPart && $this->options->rejectC0Controls && '.' === $prevChar) {
+            // Same split as validateLocalPart(): trailing dots stay legal in the
+            // legacy (non-dot-atom) configuration for v2.x compatibility.
+            $ctx->invalid = true;
+            $ctx->invalid_reason = "Email address can not end with '.' before the '@'";
+            $ctx->invalid_reason_code = Err::LocalPartContainsInvalidChars;
         } elseif ($ctx->local_atom_split_by_comment) {
             // The `@` confirms this was an addr-spec local part, so the comment
             // that split its atext (RFC 5322 §3.2.3) is invalid here.
@@ -891,16 +995,18 @@ class Parse
             // word *("." word), word = atom / quoted-string). Flush it onto
             // the accumulated local part, exactly as the dot handler flushes
             // earlier words — not a parser error.
-            if ($ctx->address_temp && $ctx->quote_temp) {
+            if ($ctx->address_temp !== '' && $ctx->quote_temp !== '') {
                 $ctx->address_temp .= $ctx->quote_temp;
                 $ctx->address_temp_quoted = true;
                 $ctx->quote_temp = '';
             }
-            if ($ctx->quote_temp) {
-                $ctx->local_part_parsed = $ctx->quote_temp;
+            // Append: inside <...> earlier words (`a.` in <a."b"@x>) are already in
+            // local_part_parsed.
+            if ($ctx->quote_temp !== '') {
+                $ctx->local_part_parsed .= $ctx->quote_temp;
                 $ctx->quote_temp = '';
                 $ctx->local_part_quoted = true;
-            } elseif ($ctx->address_temp) {
+            } elseif ($ctx->address_temp !== '') {
                 $ctx->local_part_parsed = $ctx->address_temp;
                 $ctx->address_temp = '';
                 $ctx->local_part_quoted = $ctx->address_temp_quoted;
@@ -940,11 +1046,11 @@ class Parse
             }
         } elseif (self::STATE_START === $ctx->subState || self::STATE_LOCAL_PART === $ctx->subState) {
             // Handle non-atext characters in both STATE_START and STATE_LOCAL_PART consistently
-            if ($ctx->subState === self::STATE_START && $ctx->quote_temp) {
+            if ($ctx->subState === self::STATE_START && $ctx->quote_temp !== '') {
                 $ctx->address_temp .= $ctx->quote_temp;
                 $ctx->address_temp_quoted = true;
                 $ctx->quote_temp = '';
-            } elseif ($ctx->subState === self::STATE_LOCAL_PART && $ctx->quote_temp) {
+            } elseif ($ctx->subState === self::STATE_LOCAL_PART && $ctx->quote_temp !== '') {
                 $ctx->local_part_parsed .= $ctx->quote_temp;
                 $ctx->quote_temp = '';
                 $ctx->local_part_quoted = true;
@@ -982,14 +1088,6 @@ class Parse
                     $ctx->invalid_reason_code = Err::InvalidCharacterInLocalPart;
                 }
             }
-        } elseif (self::STATE_NAME === $ctx->subState) {
-            if ($ctx->quote_temp) {
-                $ctx->name_parsed .= $ctx->quote_temp;
-                $ctx->quote_temp = '';
-                $ctx->name_quoted = true;
-            }
-            $ctx->special_char_in_substate = $curChar;
-            $ctx->name_parsed .= $curChar;
         } else {
             $ctx->invalid = true;
             $ctx->invalid_reason = "Invalid character found in email address (please put in quotes if needed): '{$curChar}'";
@@ -1100,7 +1198,7 @@ class Parse
             --$ctx->commentNestLevel;
             if ($ctx->commentNestLevel <= 0) {
                 // End of comment - save it
-                if ($ctx->comment_temp) {
+                if ($ctx->comment_temp !== '') {
                     $ctx->comments[] = $ctx->comment_temp;
                     $ctx->comment_temp = '';
                 }
@@ -1151,11 +1249,21 @@ class Parse
      */
     private function handleQuote(ParseContext $ctx): void
     {
-        if ($ctx->quote_temp) {
+        // An atom directly before a quoted word is two phrase words (RFC 5322
+        // §3.2.5); join them in order rather than dropping or reordering the atom.
+        if ($ctx->atom_before_quote && $ctx->address_temp !== '' && $ctx->quote_temp !== '') {
+            $ctx->address_temp .= $ctx->quote_temp;
+            $ctx->address_temp_quoted = true;
+            $ctx->quote_temp = '';
+        }
+        $ctx->atom_before_quote = false;
+        $ctx->local_leading_dot = false;
+
+        if ($ctx->quote_temp !== '') {
             $ctx->name_parsed .= $ctx->quote_temp;
             $ctx->name_quoted = true;
             $ctx->quote_temp = '';
-        } elseif ($ctx->address_temp) {
+        } elseif ($ctx->address_temp !== '') {
             $ctx->name_parsed .= $ctx->address_temp;
             $ctx->name_quoted = $ctx->address_temp_quoted;
             $ctx->address_temp_quoted = false;
@@ -1191,18 +1299,24 @@ class Parse
                 $ctx->ip = $ctx->domain;
                 $ctx->domain = '';
             }
-            if ($ctx->address_temp || $ctx->quote_temp) {
+            if ($ctx->address_temp !== '' || $ctx->quote_temp !== '') {
                 $ctx->invalid = true;
                 $ctx->invalid_reason = 'Incomplete address';
                 $ctx->invalid_reason_code = Err::IncompleteAddress;
                 $this->log('error', "Email\\Parse->addAddress - corruption during parsing - leftovers:\n\$i: {$i}\n\$ctx->address_temp : {$ctx->address_temp}\n\$ctx->quote_temp: {$ctx->quote_temp}\n");
-            } elseif ($ctx->ip && $ctx->domain) {
+            } elseif ($ctx->ip !== '' && $ctx->domain !== '') {
                 // Error - this should never occur
                 $ctx->invalid = true;
                 $ctx->invalid_reason = 'Confusion during parsing';
                 $ctx->invalid_reason_code = Err::ParserConfusion;
                 $this->log('error', "Email\\Parse->addAddress - both an IP address '{$ctx->ip}' and a domain '{$ctx->domain}' found for the email address '{$ctx->original_address}'\n");
-            } elseif ($ctx->ip) {
+            } elseif ($ctx->ip !== '' && !$this->options->allowDomainLiteral) {
+                // RFC 5321 §4.1.3 address-literal, disabled by allowDomainLiteral. A bare
+                // dotted quad is stored as a literal too, so it is rejected the same way.
+                $ctx->invalid = true;
+                $ctx->invalid_reason = 'Domain literal not allowed: [' . $ctx->ip . ']';
+                $ctx->invalid_reason_code = Err::DomainLiteralNotAllowed;
+            } elseif ($ctx->ip !== '') {
                 if (filter_var($ctx->ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
                     if ($this->options->validateIpGlobalRange && !$this->validateIpGlobalRange($ctx->ip, FILTER_FLAG_IPV4)) {
                         $ctx->invalid = true;
@@ -1227,9 +1341,10 @@ class Parse
                     $ctx->invalid_reason = 'IP address invalid: \'' . $ctx->ip . '\' does not appear to be a valid IP address';
                     $ctx->invalid_reason_code = Err::InvalidIpAddress;
                 }
-            } elseif ($ctx->domain) {
-                // Optional FQDN root-label dot (RFC 5321 §2.3.5 allows "example.com.").
-                // Accepted and stripped by default; rejected when rejectTrailingDot is set.
+            } elseif ($ctx->domain !== '') {
+                // DNS root-label dot ("example.com.", RFC 1034 §3.1 presentation form).
+                // Neither RFC 5321 §4.1.2 Domain nor RFC 5322 dot-atom allows it: rejected
+                // under rejectTrailingDot (the RFC presets), else stripped for leniency.
                 if (str_ends_with($ctx->domain, '.')) {
                     if ($this->options->rejectTrailingDot) {
                         $ctx->invalid = true;
@@ -1240,7 +1355,13 @@ class Parse
                     }
                 }
             }
-            if (!$ctx->invalid && $ctx->domain) {
+            // RFC 5321 §4.1.2 Domain is ASCII; U-labels need RFC 6531 (allowUtf8Domain).
+            if (!$ctx->invalid && !$this->options->allowUtf8Domain && preg_match('/[\x80-\xFF]/', $ctx->domain)) {
+                $ctx->invalid = true;
+                $ctx->invalid_reason = "UTF-8 characters not allowed in domain: {$ctx->domain}";
+                $ctx->invalid_reason_code = Err::Utf8NotAllowedInDomain;
+            }
+            if (!$ctx->invalid && $ctx->domain !== '') {
                 // NFC-normalize internationalized domain before punycode conversion
                 // RFC 6531 §3.3 / RFC 5891 §5.2: U-labels must be in NFC before IDNA processing
                 if ($this->options->applyNfcNormalization) {
@@ -1301,6 +1422,15 @@ class Parse
             $ctx->invalid_reason_code = Err::InvalidDisplayNamePhrase;
         }
 
+        // RFC 5322 §3.4 angle-addr = [CFWS] "<" addr-spec ">" [CFWS]. Checked after
+        // the structural errors above so they keep precedence, and before the
+        // normalizer so it never sees an address that is about to be rejected.
+        if (!$ctx->invalid && $ctx->in_angle_addr) {
+            $ctx->invalid = true;
+            $ctx->invalid_reason = "No closing angle bracket: '>'";
+            $ctx->invalid_reason_code = Err::IncompleteAddress;
+        }
+
         // Unified local-part validation. Dispatched through validateLocalPart(),
         // a deprecated but backward-compatible extension point (removed in 4.0),
         // so it still receives the legacy accumulator-array shape it always took.
@@ -1342,7 +1472,7 @@ class Parse
         }
 
         // FQDN check
-        if (!$ctx->invalid && $this->options->requireFqdn && $ctx->domain) {
+        if (!$ctx->invalid && $this->options->requireFqdn && $ctx->domain !== '') {
             $dotPos = strpos($ctx->domain, '.');
             if ($dotPos === false || $dotPos === 0 || $dotPos === strlen($ctx->domain) - 1) {
                 $ctx->invalid = true;
@@ -1437,8 +1567,9 @@ class Parse
      *
      * @deprecated 3.9.0 Not a supported extension point going forward — customize
      *             validation through ParseOptions, not by overriding this. Kept
-     *             with its original array signature for backward compatibility
-     *             and removed in 4.0. Receives the accumulator keys it reads:
+     *             with its original array signature for backward compatibility;
+     *             private in 4.0, where overrides are no longer called (an
+     *             override raises a runtime notice since 3.10). Receives the accumulator keys it reads:
      *             `local_part_parsed` (string) and `local_part_quoted` (bool).
      *
      * @param array{local_part_parsed: string, local_part_quoted: bool} $emailAddress
@@ -1459,6 +1590,9 @@ class Parse
 
         // Quoted-string content validation (RFC 5321 §4.1.2 qtextSMTP, RFC 5322 §3.2.4 qtext)
         if ($quoted) {
+            if (!$opts->allowQuotedString) {
+                return ['valid' => false, 'reason' => 'Quoted local part not allowed', 'code' => Err::QuotedStringNotAllowed, 'normalized' => null];
+            }
             if ($opts->rejectEmptyQuotedLocalPart && $localPart === '') {
                 return ['valid' => false, 'reason' => 'Empty quoted local part not allowed', 'code' => Err::EmptyQuotedLocalPart, 'normalized' => null];
             }
@@ -1608,10 +1742,13 @@ class Parse
         //   - CHECK_CONTEXTJ: enforce CONTEXTJ rules for U+200C / U+200D (RFC 5892 Appendix A).
         //   - NONTRANSITIONAL_TO_ASCII: treat IDNA2008 deviations (ß, ς, etc.) literally
         //     instead of the IDNA2003 mapping — required for full RFC 5891 compliance.
-        // Without strictIdna we retain the permissive UTS#46 default for backward compatibility.
+        // Without strictIdna the checks stay permissive, but processing is still
+        // nontransitional: IDNA_DEFAULT is transitional in the polyfill and in older
+        // ICU, so the same domain would otherwise encode differently by environment
+        // (UTS #46 deprecated transitional processing in 15.1).
         $flags = $this->options->strictIdna
             ? IDNA_USE_STD3_RULES | IDNA_CHECK_BIDI | IDNA_CHECK_CONTEXTJ | IDNA_NONTRANSITIONAL_TO_ASCII
-            : IDNA_DEFAULT;
+            : IDNA_NONTRANSITIONAL_TO_ASCII;
 
         $idnaInfo = [];
         $ascii = idn_to_ascii($domain, $flags, INTL_IDNA_VARIANT_UTS46, $idnaInfo);
@@ -1641,6 +1778,9 @@ class Parse
      *     with a letter only, permitting labels that start with a digit.
      *
      * @param string $domain The ASCII domain name to validate (after punycode conversion)
+     *
+     * @deprecated 3.10 Not an extension point: private in 4.0, where overrides are
+     *             no longer called. Configure validation through ParseOptions.
      *
      * @return array{valid: bool, reason?: string, code?: ParseErrorCode}
      */

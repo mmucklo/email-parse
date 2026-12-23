@@ -105,6 +105,16 @@ final class ParseContext
      */
     public bool $after_closing_quote = false;
 
+    /**
+     * An atom directly precedes a quoted word (`a"b"`). Valid between phrase
+     * words (RFC 5322 §3.2.5, CFWS optional); invalid once '@' confirms a local
+     * part, where words join only with '.' (§3.4.1).
+     */
+    public bool $atom_before_quote = false;
+
+    /** A '.' opened a local part that contains a quoted word (`."a"@x`). */
+    public bool $local_leading_dot = false;
+
     public string $quote_temp = '';
 
     public string $address_temp = '';
@@ -194,6 +204,8 @@ final class ParseContext
         $this->name_quoted = false;
         $this->address_temp_quoted = false;
         $this->after_closing_quote = false;
+        $this->atom_before_quote = false;
+        $this->local_leading_dot = false;
         $this->quote_temp = '';
         $this->address_temp = '';
         $this->address_temp_period = 0;

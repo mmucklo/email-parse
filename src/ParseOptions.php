@@ -129,6 +129,7 @@ class ParseOptions
             applyNfcNormalization: false,
             enforceLengthLimits: true,
             includeDomainAscii: false,
+            rejectTrailingDot: true,
         );
     }
 
@@ -157,6 +158,7 @@ class ParseOptions
             enforceLengthLimits: true,
             includeDomainAscii: true,
             strictIdna: true,
+            rejectTrailingDot: true,
         );
     }
 
@@ -188,6 +190,7 @@ class ParseOptions
             enforceLengthLimits: true,
             includeDomainAscii: false,
             allowObsRoute: true,
+            rejectTrailingDot: true,
         );
     }
 
@@ -434,7 +437,7 @@ class ParseOptions
     // ===== Legacy deprecated setters =====
     //
     // These remain as mutating setters for the four non-readonly state fields
-    // only. They continue to work for v2.x callers; they will be removed in v4.0.
+    // only. Deprecated since v3.0 (runtime notice since v3.10); removed in v4.0.
 
     /**
      * @deprecated v3.0 — Use constructor param or withBannedChars(). Removed in v4.0.
@@ -442,6 +445,8 @@ class ParseOptions
      */
     public function setBannedChars(array $bannedChars): void
     {
+        trigger_deprecation('mmucklo/email-parse', '3.10', 'ParseOptions::setBannedChars() is deprecated, use the constructor or withBannedChars(). It is removed in 4.0.');
+
         $this->bannedChars = [];
         foreach ($bannedChars as $char) {
             $this->bannedChars[$char] = true;
@@ -460,6 +465,8 @@ class ParseOptions
      */
     public function setSeparators(array $separators): void
     {
+        trigger_deprecation('mmucklo/email-parse', '3.10', 'ParseOptions::setSeparators() is deprecated, use the constructor or withSeparators(). It is removed in 4.0.');
+
         $this->separators = [];
         foreach ($separators as $sep) {
             $this->separators[$sep] = true;
@@ -475,6 +482,8 @@ class ParseOptions
     /** @deprecated v3.0 — Use constructor param or withUseWhitespaceAsSeparator(). Removed in v4.0. */
     public function setUseWhitespaceAsSeparator(bool $value): void
     {
+        trigger_deprecation('mmucklo/email-parse', '3.10', 'ParseOptions::setUseWhitespaceAsSeparator() is deprecated, use the constructor or withUseWhitespaceAsSeparator(). It is removed in 4.0.');
+
         $this->useWhitespaceAsSeparator = $value;
     }
 
@@ -486,6 +495,8 @@ class ParseOptions
     /** @deprecated v3.0 — Use constructor param or withLengthLimits(). Removed in v4.0. */
     public function setLengthLimits(LengthLimits $limits): void
     {
+        trigger_deprecation('mmucklo/email-parse', '3.10', 'ParseOptions::setLengthLimits() is deprecated, use the constructor or withLengthLimits(). It is removed in 4.0.');
+
         $this->lengthLimits = $limits;
     }
 
@@ -497,6 +508,8 @@ class ParseOptions
     /** @deprecated v3.0 — Construct a new LengthLimits and pass it. Removed in v4.0. */
     public function setMaxLocalPartLength(int $value): void
     {
+        trigger_deprecation('mmucklo/email-parse', '3.10', 'ParseOptions::setMaxLocalPartLength() is deprecated, use withLengthLimits(new LengthLimits(...)). It is removed in 4.0.');
+
         $this->lengthLimits = new LengthLimits(
             $value,
             $this->lengthLimits->maxTotalLength,
@@ -512,6 +525,8 @@ class ParseOptions
     /** @deprecated v3.0 — Construct a new LengthLimits and pass it. Removed in v4.0. */
     public function setMaxTotalLength(int $value): void
     {
+        trigger_deprecation('mmucklo/email-parse', '3.10', 'ParseOptions::setMaxTotalLength() is deprecated, use withLengthLimits(new LengthLimits(...)). It is removed in 4.0.');
+
         $this->lengthLimits = new LengthLimits(
             $this->lengthLimits->maxLocalPartLength,
             $value,
@@ -527,6 +542,8 @@ class ParseOptions
     /** @deprecated v3.0 — Construct a new LengthLimits and pass it. Removed in v4.0. */
     public function setMaxDomainLabelLength(int $value): void
     {
+        trigger_deprecation('mmucklo/email-parse', '3.10', 'ParseOptions::setMaxDomainLabelLength() is deprecated, use withLengthLimits(new LengthLimits(...)). It is removed in 4.0.');
+
         $this->lengthLimits = new LengthLimits(
             $this->lengthLimits->maxLocalPartLength,
             $this->lengthLimits->maxTotalLength,
