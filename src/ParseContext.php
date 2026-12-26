@@ -148,6 +148,13 @@ final class ParseContext
     public $local_leading_dot = false;
 
     /**
+     * A quoted word is joined by '.' to another word (`"a".b`, `a."b"`): an
+     * obs-local-part only (RFC 5322 §4.4); RFC 5321 §4.1.2 has no such form.
+     * @var bool
+     */
+    public $local_mixed_words = false;
+
+    /**
      * @var string
      */
     public $quote_temp = '';
@@ -258,6 +265,7 @@ final class ParseContext
         $this->after_closing_quote = false;
         $this->atom_before_quote = false;
         $this->local_leading_dot = false;
+        $this->local_mixed_words = false;
         $this->quote_temp = '';
         $this->address_temp = '';
         $this->address_temp_period = 0;

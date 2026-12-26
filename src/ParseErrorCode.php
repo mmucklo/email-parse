@@ -32,6 +32,12 @@ final class ParseErrorCode implements \JsonSerializable
         return self::instance('MissingDomainBeforeClosingAngle', 'missing_domain_before_closing_angle');
     }
 
+    /** Closing '>' with no opening '<' (RFC 5322 §3.4 angle-addr). */
+    public static function UnmatchedClosingAngle(): self
+    {
+        return self::instance('UnmatchedClosingAngle', 'unmatched_closing_angle');
+    }
+
     public static function MisplacedQuote(): self
     {
         return self::instance('MisplacedQuote', 'misplaced_quote');
@@ -183,6 +189,12 @@ final class ParseErrorCode implements \JsonSerializable
         return self::instance('QuotedStringNotAllowed', 'quoted_string_not_allowed');
     }
 
+    /** Quoted word joined by '.' to another word (`"a".b`) when `validateQuotedContent` is on: RFC 5321 §4.1.2 has no such form. */
+    public static function ObsLocalPartNotAllowed(): self
+    {
+        return self::instance('ObsLocalPartNotAllowed', 'obs_local_part_not_allowed');
+    }
+
     public static function EmptyQuotedLocalPart(): self
     {
         return self::instance('EmptyQuotedLocalPart', 'empty_quoted_local_part');
@@ -312,6 +324,7 @@ final class ParseErrorCode implements \JsonSerializable
             self::MisplacedSeparator(),
             self::MultipleOpeningAngle(),
             self::MissingDomainBeforeClosingAngle(),
+            self::UnmatchedClosingAngle(),
             self::MisplacedQuote(),
             self::MultipleAtSymbols(),
             self::StrayAtAfterDomain(),
@@ -342,6 +355,7 @@ final class ParseErrorCode implements \JsonSerializable
             self::LocalPartContainsInvalidChars(),
             self::LocalPartTooLong(),
             self::QuotedStringNotAllowed(),
+            self::ObsLocalPartNotAllowed(),
             self::EmptyQuotedLocalPart(),
             self::TrailingBackslashInQuotedString(),
             self::InvalidEscapedCharInQuotedString(),
@@ -378,6 +392,7 @@ final class ParseErrorCode implements \JsonSerializable
             case 'utf8_not_allowed_in_local_part':
             case 'utf8_not_allowed_in_domain':
             case 'quoted_string_not_allowed':
+            case 'obs_local_part_not_allowed':
             case 'domain_literal_not_allowed':
             case 'c0_control_in_local_part':
             case 'c1_control_in_local_part':

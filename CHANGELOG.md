@@ -8,10 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 PHP 7.1–8.0 build of native 3.10.0, which includes everything in native 3.9.0 (below).
 
-Correctness release driven by exhaustive bounded verification (every input up to a fixed length over representative character classes, checked against an RFC 5322 grammar oracle and round-trip invariants). **Heads-up:** a few malformed forms that were accepted are now rejected (see Changed and Fixed), the RFC presets now reject a trailing root-label dot, and `rfc5321()`, `rfc5322()` and `rfc2822()` reject U-label domains.
+Correctness release driven by exhaustive bounded testing (every input up to a fixed length over representative character classes, checked against an RFC 5322 grammar oracle and round-trip invariants). **Heads-up:** a few malformed forms that were accepted are now rejected (see Changed and Fixed), the RFC presets now reject a trailing root-label dot, `rfc5321()`, `rfc5322()` and `rfc2822()` reject U-label domains, every preset rejects a `>` with no `<`, and `rfc5321()` and `rfc6531()` reject a quoted word mixed with other words (`"a".b@x`).
 
 ### Added
-- `ParseErrorCode::QuotedStringNotAllowed()`, `DomainLiteralNotAllowed()` and `Utf8NotAllowedInDomain()` (severity Warning), raised by the rules below.
+- `ParseErrorCode::QuotedStringNotAllowed()`, `DomainLiteralNotAllowed()`, `Utf8NotAllowedInDomain()` and `ObsLocalPartNotAllowed()` (severity Warning), and `UnmatchedClosingAngle()` (Critical), raised by the rules below.
 
 ### Changed
 - **The RFC presets reject a trailing root-label dot.** `rfc5321()`, `rfc5322()` and `rfc6531()` now set `rejectTrailingDot`: neither RFC 5321 §4.1.2 `Domain` nor RFC 5322 dot-atom allows `user@example.com.`, which was stripped and accepted. `new ParseOptions()` and `rfc2822()` are unchanged; `->withRejectTrailingDot(false)` restores the strip.
@@ -28,6 +28,8 @@ Every deprecation now raises a runtime `E_USER_DEPRECATED` notice through `trigg
 - **Chaining on `Parse::setLogger()`**: it returns `void` in 4.0 (`Psr\Log\LoggerAwareInterface`). This cannot raise a notice; split `$parser->setLogger($l)->…` into two statements.
 
 ### Fixed
+- **A `>` with no `<` was accepted.** `a@example.com>` and `a@[1.2.3.4]>` parsed as valid on every preset; `>` only closes an angle-addr (RFC 5322 §3.4). Now `UnmatchedClosingAngle`. Found by the Lean model of the parser.
+- **`rfc5321()` and `rfc6531()` accepted a quoted word mixed with other words.** `"a".b@x`, `a."b"@x` and `"a"."b"@x` were accepted and rewritten as `"a.b"@x`, but RFC 5321 §4.1.2 Local-part is Dot-string / Quoted-string, so a Quoted-string is the whole local part. They are now `ObsLocalPartNotAllowed` when `validateQuotedContent` is on and `allowObsLocalPart` is off. `rfc5322()`, `rfc2822()` and `new ParseOptions()` still accept them as RFC 5322 §3.4.1 obs-local-part. Found by the Lean model of the parser.
 - **`allowQuotedString`, `allowDomainLiteral` and `allowUtf8Domain` had no effect.** The rules were documented, set by every preset and settable with `withX()`, but the parser never read them. They are now enforced. `allowQuotedString` and `allowDomainLiteral` are on in every preset, so presets are unaffected. `allowUtf8Domain` is off in `rfc5321()`, `rfc5322()` and `rfc2822()`, which now reject `user@münchen.de` (`Utf8NotAllowedInDomain`): RFC 5321 §4.1.2 `Domain` is ASCII. Use `rfc6531()`, the A-label form (`xn--mnchen-3ya.de`), or `->withAllowUtf8Domain(true)`. With `allowDomainLiteral` off, a bare dotted quad (`user@192.0.2.1`), which the parser stores as a literal, is rejected too.
 - **A `"0"` component was treated as absent.** String accumulators were tested for truthiness, and PHP treats `"0"` as false: `0@example.com` was rejected, `"0"@example.com` became `""@example.com`, `a@b.com, 0` reported success with the `0` dropped, and a domain of `0` skipped the FQDN check.
 - **`ParsedEmailAddress::canonical()` named a different mailbox for quoted-pairs.** It re-quoted `localPartParsed` / `nameParsed`, which keep quoted-pairs escaped, so `"a\"b"@x` rendered as `"a\\\"b"@x` and grew on each pass. It now decodes the value first: the output parses back to the same local part and display name, and is idempotent. `"a\bc"@x` now canonicalizes to `abc@x`.
