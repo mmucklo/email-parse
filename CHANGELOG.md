@@ -6,11 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-Correctness release driven by exhaustive bounded verification (every input up to a fixed length over representative character classes, checked against an RFC 5322 grammar oracle and round-trip invariants). **Heads-up:** a few malformed forms that were accepted are now rejected (see Changed and Fixed), the RFC presets now reject a trailing root-label dot, and `rfc5321()`, `rfc5322()` and `rfc2822()` reject U-label domains.
+Correctness release driven by exhaustive bounded testing (every input up to a fixed length over representative character classes, checked against an RFC 5322 grammar oracle and round-trip invariants). **Heads-up:** a few malformed forms that were accepted are now rejected (see Changed and Fixed), the RFC presets now reject a trailing root-label dot, and `rfc5321()`, `rfc5322()` and `rfc2822()` reject U-label domains.
 
 ### Added
 - `ParseErrorCode::QuotedStringNotAllowed`, `DomainLiteralNotAllowed` and `Utf8NotAllowedInDomain` (severity Warning), raised by the rules below.
 - Coverage-guided fuzzing (`composer fuzz`, nikic/php-fuzzer). The target checks, for every input and preset, that the array, typed and stream APIs agree, that a reused parser keeps no state, that `simpleAddress` re-parses to itself, that `canonical()` re-parses to the same mailbox and is idempotent, and the RFC 5321 length limits. `tests/FuzzRegressionTest.php` replays the seeds and every saved finding.
+- `formal/bounded/`: the exhaustive bounded check behind this release. It runs every input up to a fixed length over a small alphabet through every preset, checking the fuzz target's invariants and, for `rfc5321()` and `rfc5322()`, agreement with an addr-spec grammar oracle.
 
 ### Changed
 - **The RFC presets reject a trailing root-label dot.** `rfc5321()`, `rfc5322()` and `rfc6531()` now set `rejectTrailingDot`: neither RFC 5321 §4.1.2 `Domain` nor RFC 5322 dot-atom allows `user@example.com.`, which was stripped and accepted. `new ParseOptions()` and `rfc2822()` are unchanged; `->withRejectTrailingDot(false)` restores the strip.

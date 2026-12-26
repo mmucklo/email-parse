@@ -1,7 +1,12 @@
 # Formal models
 
-Machine-checked models of two pieces of the parser's surroundings. They are
-not part of the package and are not run in CI.
+Machine-checked models of two pieces of the parser's surroundings, and the
+exhaustive bounded check run against the parser itself. None of them is part
+of the package or run in CI.
+
+The parser's state machine has no formal model or proof. `bounded/` checks
+it on every input up to a fixed length, which is testing, not proof: it says
+nothing about longer inputs or characters outside its alphabets.
 
 ## `tla/`: Rector setter rewrite ownership (TLA+)
 
