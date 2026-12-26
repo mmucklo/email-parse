@@ -53,7 +53,7 @@ class Parse
     /** Lazily-created intl Spoofchecker, reused across a batch (see detectConfusableDomain). */
     private ?\Spoofchecker $spoofchecker = null;
 
-    /** @var array<class-string, true> Subclasses already checked for overrides of methods 4.0 seals. */
+    /** @var array<string, true> Subclasses already checked for overrides of methods 4.0 seals. */
     private static array $checkedSubclasses = [];
 
     /** >0 while a typed method routes through parse(), which then stays silent. */
@@ -271,7 +271,7 @@ class Parse
         ++$this->typedDepth;
 
         try {
-            return $this->parse($emails, $multiple, $encoding);
+            return /** @scrutinizer ignore-deprecated */ $this->parse($emails, $multiple, $encoding);
         } finally {
             --$this->typedDepth;
         }
@@ -1380,7 +1380,7 @@ class Parse
                     if ($domainAscii !== $ctx->domain) {
                         $ctx->domain_ascii = $domainAscii;
                     }
-                    $result = $this->validateDomainName($domainAscii);
+                    $result = /** @scrutinizer ignore-deprecated */ $this->validateDomainName($domainAscii);
                     if (!$result['valid']) {
                         $ctx->invalid = true;
                         $ctx->invalid_reason = isset($result['reason']) ? 'Domain invalid: '.$result['reason'] : 'Domain invalid for some unknown reason';
@@ -1436,7 +1436,7 @@ class Parse
         // so it still receives the legacy accumulator-array shape it always took.
         if (!$ctx->invalid) {
             /** @psalm-suppress DeprecatedMethod Intentional BC hook so subclass overrides still fire; see validateLocalPart(). */
-            $result = $this->validateLocalPart([
+            $result = /** @scrutinizer ignore-deprecated */ $this->validateLocalPart([
                 'local_part_parsed' => $ctx->local_part_parsed,
                 'local_part_quoted' => $ctx->local_part_quoted,
             ]);
