@@ -1274,6 +1274,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
             \Email\ParseErrorCode::Utf8NotAllowedInLocalPart,
             \Email\ParseErrorCode::Utf8NotAllowedInDomain,
             \Email\ParseErrorCode::QuotedStringNotAllowed,
+            \Email\ParseErrorCode::ObsLocalPartNotAllowed,
             \Email\ParseErrorCode::DomainLiteralNotAllowed,
             \Email\ParseErrorCode::C0ControlInLocalPart,
             \Email\ParseErrorCode::C1ControlInLocalPart,
@@ -1301,7 +1302,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
         }
 
         // Every Warning entry must be a real case (catches typos in the list above).
-        $this->assertCount(16, $warning);
+        $this->assertCount(17, $warning);
     }
 
     public function testParseStreamYieldsTypedObjects(): void
@@ -2095,5 +2096,56 @@ class ParseTest extends \PHPUnit\Framework\TestCase
         $r = (new Parse(null, $options))->parseSingle($input);
         $this->assertSame($expected !== null, $r->invalid, $input);
         $this->assertSame($expected, $r->invalidReasonCode, $input);
+    }
+
+    /**
+     * @return iterable<string, array{string, ParseOptions, ?ParseErrorCode}>
+     */
+    public static function mixedWordsAndStrayAngleProvider(): iterable
+    {
+        $mixed = ['"a".b@a.co', 'b."a"@a.co', '"a"."b"@a.co', '<"a".b@a.co>', 'J <a."b"@a.co>'];
+        // RFC 5321 §4.1.2: a Quoted-string is the whole Local-part.
+        foreach (['rfc5321' => ParseOptions::rfc5321(), 'rfc6531' => ParseOptions::rfc6531()] as $name => $o) {
+            foreach ($mixed as $in) {
+                yield "{$name} rejects {$in}" => [$in, $o, ParseErrorCode::ObsLocalPartNotAllowed];
+            }
+            yield "{$name} with obs-local-part accepts mixed words" => ['"a".b@a.co', $o->withAllowObsLocalPart(true), null];
+            yield "{$name} accepts a whole quoted local part" => ['"a.b"@a.co', $o, null];
+            yield "{$name} accepts a quoted display name" => ['"J. Doe" <a@a.co>', $o, null];
+        }
+        // RFC 5322 §3.4.1 obs-local-part word *("." word) stays valid.
+        foreach (['rfc5322' => ParseOptions::rfc5322(), 'rfc2822' => ParseOptions::rfc2822(), 'legacy' => new ParseOptions()] as $name => $o) {
+            foreach ($mixed as $in) {
+                yield "{$name} accepts {$in}" => [$in, $o, null];
+            }
+        }
+        // RFC 5322 §3.4: '>' only closes an angle-addr, on every preset.
+        $all = ['legacy' => new ParseOptions(), 'rfc5321' => ParseOptions::rfc5321(), 'rfc5322' => ParseOptions::rfc5322(),
+            'rfc6531' => ParseOptions::rfc6531(), 'rfc2822' => ParseOptions::rfc2822()];
+        foreach ($all as $name => $o) {
+            foreach (['a@b.co>', 'a@b.co>>', 'a@[1.1.1.1]>', 'a>@b.co', '<a@b.co>>'] as $in) {
+                yield "{$name} rejects {$in}" => [$in, $o, ParseErrorCode::UnmatchedClosingAngle];
+            }
+            yield "{$name} accepts <a@b.co>" => ['<a@b.co>', $o, null];
+            yield "{$name} accepts J <a@b.co>" => ['J <a@b.co>', $o, null];
+        }
+    }
+
+    /**
+     * @dataProvider mixedWordsAndStrayAngleProvider
+     */
+    public function testMixedWordsAndStrayAngle(string $input, ParseOptions $options, ?ParseErrorCode $expected): void
+    {
+        $r = (new Parse(null, $options))->parseSingle($input);
+        $this->assertSame($expected !== null, $r->invalid, $input);
+        $this->assertSame($expected, $r->invalidReasonCode, $input);
+    }
+
+    public function testStrayAngleAfterWhitespaceIsItsOwnInvalidAddress(): void
+    {
+        $r = (new Parse(null, ParseOptions::rfc5322()))->parseMultiple('a@b.co >');
+        $this->assertCount(2, $r->emailAddresses);
+        $this->assertFalse($r->emailAddresses[0]->invalid);
+        $this->assertSame(ParseErrorCode::UnmatchedClosingAngle, $r->emailAddresses[1]->invalidReasonCode);
     }
 }

@@ -1,7 +1,7 @@
 /-!
 # `Parse::parseSingle()` under `ParseOptions::rfc5321()`, single address
 
-A transcription of the parser's state machine (src/Parse.php at commit c7a5a3a)
+A transcription of the parser's state machine (src/Parse.php at commit a4dca82)
 for one address with no CFWS and no angle-addr, against RFC 5321 §4.1.2
 `Mailbox`.
 
@@ -30,9 +30,11 @@ Results, for inputs of any length (`l`, `d` over atext and `.`; `q` RFC 5321
 * `lit_mailbox`    : verdict on `l "@" "[" ip "]"` is `litVerdict l ip`.
 * `lit_sound`      : an accepted literal address is an RFC 5321 Mailbox when
                      the IP check is at least as strict as the literal grammar.
-* `not_sound`      : in general acceptance is not sound: `"a".b@a.co`
-                     (`mixed_words_accepted`) and `a@b.co>`
-                     (`stray_angle_accepted`) are accepted.
+* `sound`          : for every input in scope, an accepted address is an RFC
+                     5321 Mailbox, and so is one left to the IP check when
+                     that check is at least as strict as the literal grammar.
+* `mixed_words_rejected`, `stray_angle_rejected`: `"a".b@a.co` and `a@b.co>`,
+                     accepted before a4dca82, are refused.
 * `leading_slash_rejected`, `empty_quoted_rejected`, `dotted_quad_to_ip`:
   valid RFC 5321 Mailboxes the parser refuses or leaves to the IP check.
 
@@ -146,6 +148,7 @@ structure St where
   aq : Bool := false           -- after_closing_quote
   abq : Bool := false          -- atom_before_quote
   lld : Bool := false          -- local_leading_dot
+  mx : Bool := false           -- local_mixed_words
   sp : Bool := false           -- special_char_in_substate !== null
   dom : List Char := []        -- domain
   ip : List Char := []         -- ip
@@ -156,13 +159,16 @@ structure St where
 def flushQt (s : St) : St :=
   if s.qt.isEmpty then s else { s with at_ := s.at_ ++ s.qt, atq := true, qt := [] }
 
-/-- handleAddressAt(), Parse.php 935-1017, with allowObsLocalPart = false,
-    rejectC0Controls = true, allowObsRoute = false, no comment, no angle-addr. -/
+/-- handleAddressAt(), Parse.php 948-1037, with allowObsLocalPart = false,
+    rejectC0Controls = true, validateQuotedContent = true, allowObsRoute = false,
+    no comment, no angle-addr. -/
 def stepAt (s : St) : St :=
   let hq := !s.qt.isEmpty || s.atq || s.lpq
   if s.sub == .domain || s.sub == .afterDomain || s.sp || s.abq then { s with bad := true }
   else if hq && s.lld then { s with bad := true }
   else if hq && s.prev == some '.' then { s with bad := true }
+  -- RFC 5321 §4.1.2: a Quoted-string is the whole local part
+  else if s.mx then { s with bad := true }
   else
     let s := { s with sub := .domain }
     let s := if !s.at_.isEmpty && !s.qt.isEmpty then flushQt s else s
@@ -170,8 +176,8 @@ def stepAt (s : St) : St :=
     else if !s.at_.isEmpty then { s with lpp := s.at_, at_ := [], lpq := s.atq, atq := false }
     else s
 
-/-- handleStateAddress(), Parse.php 584-791, plus handleAddressNonAtext(),
-    1023-1096, for an ASCII byte. Separators: `,` (single mode: invalid). -/
+/-- handleStateAddress(), Parse.php 584-804, plus handleAddressNonAtext(),
+    1043-1116, for an ASCII byte. Separators: `,` (single mode: invalid). -/
 def stepAddr (s : St) (c : Char) : St :=
   let s := { s with orig := true }
   -- after_closing_quote (RFC 5322 §3.2.4: a quoted-string is a whole word)
@@ -179,12 +185,12 @@ def stepAddr (s : St) (c : Char) : St :=
   let s := { s with aq := false }
   if c == '(' || c == ' ' || c == '\t' || c == '<' then { s with oos := true }
   else if c == ',' then { s with bad := true }
-  else if c == '>' then
-    if s.sub == .domain || (s.sub == .afterDomain && (!s.dom.isEmpty || !s.ip.isEmpty))
-    then { s with sub := .afterDomain } else { s with bad := true }
+  -- RFC 5322 §3.4: '>' only closes an angle-addr, and none is open here
+  else if c == '>' then { s with bad := true }
   else if c == '"' then
     if s.sub != .start then { s with bad := true }
-    else { s with abq := s.abq || (!s.at_.isEmpty && s.at_.getLast? != some '.'), mode := .quote }
+    else { s with abq := s.abq || (!s.at_.isEmpty && s.at_.getLast? != some '.'),
+                  mx := s.mx || (!s.at_.isEmpty && s.at_.getLast? == some '.'), mode := .quote }
   else if c == '@' then stepAt s
   else if c == '[' then
     if s.sub != .domain || !s.dom.isEmpty || !s.ip.isEmpty then { s with bad := true }
@@ -195,7 +201,7 @@ def stepAddr (s : St) (c : Char) : St :=
       | .start =>
         let s := if s.at_.isEmpty && s.qt.isEmpty then { s with lld := true } else s
         let s := flushQt s
-        { s with at_ := s.at_ ++ ['.'] }
+        { s with at_ := s.at_ ++ ['.'], mx := s.mx || s.atq }
       | .domain => { s with dom := s.dom ++ ['.'] }
       | .afterDomain => { s with bad := true }
   else if isAtext c then
@@ -206,7 +212,7 @@ def stepAddr (s : St) (c : Char) : St :=
     | .start => let s := flushQt s; { s with sp := true, at_ := s.at_ ++ [c] }
     | _ => { s with bad := true }
 
-/-- handleStateQuote(), Parse.php 1141-1180, rejectC0Controls = true. -/
+/-- handleStateQuote(), Parse.php 1161-1200, rejectC0Controls = true. -/
 def stepQuote (s : St) (c : Char) : St :=
   let s := { s with orig := true }
   if c == '"' then
@@ -215,7 +221,7 @@ def stepQuote (s : St) (c : Char) : St :=
   else if c != '\t' && (c.toNat < 32 || c.toNat == 127) then { s with bad := true }
   else { s with qt := s.qt ++ [c] }
 
-/-- handleStateSquareBracket(), Parse.php 1101-1110. -/
+/-- handleStateSquareBracket(), Parse.php 1121-1130. -/
 def stepBracket (s : St) (c : Char) : St :=
   let s := { s with orig := true }
   if c == ']' then { s with sub := .afterDomain, mode := .addr } else { s with ip := s.ip ++ [c] }
@@ -231,14 +237,14 @@ def step (s : St) (c : Char) : St :=
       | .bracket => stepBracket s c
     { s' with prev := some c, bs := if c == '\\' then s.bs + 1 else 0 }
 
-/-- `/^\d+\.\d+\.\d+\.\d+$/` (addAddress, Parse.php 1296-1300). The domain
+/-- `/^\d+\.\d+\.\d+\.\d+$/` (addAddress, Parse.php 1317-1321). The domain
     never holds a newline here, so PCRE's `$`-before-final-newline is moot. -/
 def dottedQuad (s : List Char) : Bool :=
   match splitOn '.' s with
   | [a, b, c, d] => [a, b, c, d].all fun p => !p.isEmpty && p.all isDigit
   | _ => false
 
-/-- validateDomainName(), Parse.php 1787-1815 (ASCII input, default limits). -/
+/-- validateDomainName(), Parse.php 1808-1836 (ASCII input, default limits). -/
 def validDomainName (d : List Char) : Bool :=
   d.length ≤ 255 && (splitOn '.' d).all fun p =>
     p.length ≤ 63 && !p.isEmpty && p.all ldh && p.head? != some '-' && p.getLast? != some '-'
@@ -248,25 +254,25 @@ def reDotAtom : Bool → List Char → Bool
   | ok, [] => ok
   | ok, c :: r => if isAtext c then reDotAtom true r else if c == '.' && ok then reDotAtom false r else false
 
-/-- The validateQuotedContent loop of validateLocalPart(), Parse.php 1600-1639. -/
+/-- The validateQuotedContent loop of validateLocalPart(), Parse.php 1621-1660. -/
 def quotedContentOk : List Char → Bool
   | [] => true
   | ['\\'] => false
   | '\\' :: c :: r => (32 ≤ c.toNat && c.toNat ≤ 126) && quotedContentOk r
   | c :: r => !(c.toNat ≤ 31 || c.toNat == 34 || c.toNat == 92 || 127 ≤ c.toNat) && quotedContentOk r
 
-/-- validateLocalPart(), Parse.php 1578-1706, rfc5321() options, ASCII. -/
+/-- validateLocalPart(), Parse.php 1599-1727, rfc5321() options, ASCII. -/
 def localOk (lpp : List Char) (lpq : Bool) : Bool :=
   if lpq then !lpp.isEmpty && quotedContentOk lpp
   else !lpp.any (fun c => c.toNat ≤ 31) && reDotAtom false lpp
 
-/-- The FQDN check, Parse.php 1474-1482: first dot neither absent, first nor last. -/
+/-- The FQDN check, Parse.php 1495-1503: first dot neither absent, first nor last. -/
 def fqdnOk (d : List Char) : Bool :=
   match d.findIdx? (· == '.') with
   | none => false
   | some k => k != 0 && k + 1 != d.length
 
-/-- End of input in parse(), Parse.php 467-529, then addAddress(), 1290-1533,
+/-- End of input in parse(), Parse.php 467-529, then addAddress(), 1311-1554,
     with rfc5321(): allowDomainLiteral, rejectTrailingDot, requireFqdn,
     enforceLengthLimits (64 / 254 / 63), no UTF-8, no normalizer. -/
 def finish (s : St) : Verdict :=
@@ -1001,22 +1007,17 @@ theorem dot_sound (litOk : List Char → Bool) (l d : List Char) (hl : l.all loc
 
 /-! ## Divergences from RFC 5321 (concrete inputs) -/
 
-/-- A quoted word joined to an atom by a dot (RFC 5322 §4.4 obs-local-part) is
-    accepted under rfc5321(), whose grammar has no such form. -/
-theorem mixed_words_accepted (litOk : List Char → Bool) :
-    model "\"a\".b@a.co".toList = .accept ∧ mailbox litOk "\"a\".b@a.co".toList = false :=
-  ⟨by decide, rfl⟩
+/-- A quoted word joined to another word by a dot is RFC 5322 §4.4
+    obs-local-part only; rfc5321() refuses it (ObsLocalPartNotAllowed). -/
+theorem mixed_words_rejected :
+    model "\"a\".b@a.co".toList = .reject ∧ model "b.\"a\"@a.co".toList = .reject ∧
+    model "\"a\".\"b\"@a.co".toList = .reject :=
+  ⟨by decide, by decide, by decide⟩
 
-/-- A `>` after the domain, with no `<`, is accepted (as are several). -/
-theorem stray_angle_accepted (litOk : List Char → Bool) :
-    model "a@b.co>".toList = .accept ∧ mailbox litOk "a@b.co>".toList = false ∧
-    model "a@b.co>>".toList = .accept :=
-  ⟨by decide, rfl, by decide⟩
-
-/-- So acceptance is not sound with respect to RFC 5321 Mailbox. -/
-theorem not_sound (litOk : List Char → Bool) :
-    ∃ w, model w = .accept ∧ mailbox litOk w = false :=
-  ⟨_, mixed_words_accepted litOk⟩
+/-- A `>` with no `<` is refused (UnmatchedClosingAngle). -/
+theorem stray_angle_rejected :
+    model "a@b.co>".toList = .reject ∧ model "a@[1.1.1.1]>".toList = .reject :=
+  ⟨by decide, by decide⟩
 
 /-- A leading `/` or `|` is refused although both are atext. -/
 theorem leading_slash_rejected (litOk : List Char → Bool) :
@@ -1041,31 +1042,31 @@ theorem dotted_quad_to_ip (litOk : List Char → Bool) :
 /-! ## Theorem 3: unquoted local part, address literal -/
 
 /-- Inside `[...]` after `lp "@"`, having read `ip`. -/
-def B (lp : List Char) (lld : Bool) (ip : List Char) (bs : Nat) : St :=
+def B (lp : List Char) (lq lld : Bool) (ip : List Char) (bs : Nat) : St :=
   { mode := .bracket, sub := .domain, prev := some (ip.getLast?.getD '['), bs := bs, orig := true,
-    lpp := lp, lld := lld, ip := ip }
+    lpp := lp, lpq := lq, lld := lld, ip := ip }
 
 /-- After the closing `]`. -/
-def A (lp : List Char) (lld : Bool) (ip : List Char) : St :=
-  { sub := .afterDomain, prev := some ']', orig := true, lpp := lp, lld := lld, ip := ip }
+def A (lp : List Char) (lq lld : Bool) (ip : List Char) : St :=
+  { sub := .afterDomain, prev := some ']', orig := true, lpp := lp, lpq := lq, lld := lld, ip := ip }
 
-theorem stepD_open (lp : List Char) (lld : Bool) : step (D lp false lld []) '[' = B lp lld [] 0 := by
+theorem stepD_open (lp : List Char) (lq lld : Bool) : step (D lp lq lld []) '[' = B lp lq lld [] 0 := by
   simp [step, D, B, stepAddr, isAtext, isAlpha, isDigit, atextSpecials]
 
-theorem stepB (lp : List Char) (lld : Bool) (ip : List Char) (bs : Nat) (c : Char)
+theorem stepB (lp : List Char) (lq lld : Bool) (ip : List Char) (bs : Nat) (c : Char)
     (hc : (c != ']' && decide (c.toNat < 128)) = true) :
-    step (B lp lld ip bs) c = B lp lld (ip ++ [c]) (if c == '\\' then bs + 1 else 0) := by
+    step (B lp lq lld ip bs) c = B lp lq lld (ip ++ [c]) (if c == '\\' then bs + 1 else 0) := by
   simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, decide_eq_true_eq] at hc
   have : ¬ 128 ≤ c.toNat := by omega
   simp [step, B, stepBracket, hc.1, this, List.getLast?_concat]
 
-theorem stepB_close (lp : List Char) (lld : Bool) (ip : List Char) (bs : Nat) :
-    step (B lp lld ip bs) ']' = A lp lld ip := by
+theorem stepB_close (lp : List Char) (lq lld : Bool) (ip : List Char) (bs : Nat) :
+    step (B lp lq lld ip bs) ']' = A lp lq lld ip := by
   simp [step, B, A, stepBracket]
 
-theorem runB (lp : List Char) (lld : Bool) (ip acc : List Char) (bs : Nat)
+theorem runB (lp : List Char) (lq lld : Bool) (ip acc : List Char) (bs : Nat)
     (h : ip.all (fun c => c != ']' && decide (c.toNat < 128)) = true) :
-    ∃ bs', runFrom (B lp lld acc bs) ip = B lp lld (acc ++ ip) bs' := by
+    ∃ bs', runFrom (B lp lq lld acc bs) ip = B lp lq lld (acc ++ ip) bs' := by
   induction ip generalizing acc bs with
   | nil => exact ⟨bs, by simp [runFrom]⟩
   | cons c r ih =>
@@ -1073,7 +1074,7 @@ theorem runB (lp : List Char) (lld : Bool) (ip acc : List Char) (bs : Nat)
     obtain ⟨bs', e⟩ := ih (acc ++ [c]) _ h.2
     refine ⟨bs', ?_⟩
     simp only [runFrom, List.foldl_cons] at e ⊢
-    rw [stepB lp lld acc bs c (by simp only [Bool.and_eq_true]; exact h.1)]
+    rw [stepB lp lq lld acc bs c (by simp only [Bool.and_eq_true]; exact h.1)]
     simpa using e
 
 /-- What the parser decides for `l "@" "[" ip "]"`: a Dot-string with the same
@@ -1097,13 +1098,13 @@ theorem lit_mailbox (l ip : List Char) (hl : l.all localChar = true)
   · simp only [List.nil_append] at hg hr
     rw [hr]
     have h1 : runFrom (L l) ['@'] = D l false (l.head? == some '.') [] := stepL_at l
-    have h2 : runFrom (D l false (l.head? == some '.') []) ['['] = B l (l.head? == some '.') [] 0 :=
-      stepD_open l _
+    have h2 : runFrom (D l false (l.head? == some '.') []) ['['] = B l false (l.head? == some '.') [] 0 :=
+      stepD_open l _ _
     rw [h1, h2]
-    obtain ⟨bs', h3⟩ := runB l (l.head? == some '.') ip [] 0 hip
+    obtain ⟨bs', h3⟩ := runB l false (l.head? == some '.') ip [] 0 hip
     rw [h3]
-    have h4 : runFrom (B l (l.head? == some '.') ([] ++ ip) bs') [']'] = A l (l.head? == some '.') ip := by
-      simp only [List.nil_append]; exact stepB_close _ _ _ _
+    have h4 : runFrom (B l false (l.head? == some '.') ([] ++ ip) bs') [']'] = A l false (l.head? == some '.') ip := by
+      simp only [List.nil_append]; exact stepB_close _ _ _ _ _
     rw [h4]
     by_cases hne : l = []
     · subst hne; simp [finish, A, litVerdict, dotString, splitOn, atom]
@@ -1363,6 +1364,385 @@ theorem quotedString_of_qcontent (q : List Char) :
     quotedString ('"' :: q ++ ['"']) = qcontent q := by
   simp [quotedString, List.getLast?_concat]
 
+
+/-! ## Soundness on the whole modelled scope -/
+
+/-- The local part as written, from what the parser stored. -/
+def locOf (lp : List Char) (lq : Bool) : List Char := if lq then '"' :: lp ++ ['"'] else lp
+
+/-- A local-part state from which `@` is refused. -/
+def doomed (s : St) : Prop :=
+  s.mx = true ∨ s.abq = true ∨ s.sp = true ∨ (s.lld = true ∧ (s.lpq = true ∨ s.atq = true ∨ s.qt ≠ []))
+
+def PS (s : St) : Prop :=
+  s.sub = .start ∧ s.dom = [] ∧ s.ip = [] ∧ s.lpp = [] ∧ s.mode ≠ .bracket ∧ doomed s
+/-- Atoms and dots so far. -/
+def P1 (w : List Char) (s : St) : Prop :=
+  s.sub = .start ∧ s.dom = [] ∧ s.ip = [] ∧ s.lpp = [] ∧ s.mode = .addr ∧ s.qt = [] ∧
+  s.atq = false ∧ s.lpq = false ∧ s.aq = false ∧ (s.at_ = [] → s.lld = false) ∧ w = s.at_
+/-- Inside a leading quoted-string. -/
+def P2 (w : List Char) (s : St) : Prop :=
+  s.sub = .start ∧ s.dom = [] ∧ s.ip = [] ∧ s.lpp = [] ∧ s.mode = .quote ∧ s.at_ = [] ∧
+  s.atq = false ∧ s.lld = false ∧ w = '"' :: s.qt
+/-- Just after a leading quoted-string. -/
+def P3 (w : List Char) (s : St) : Prop :=
+  s.sub = .start ∧ s.dom = [] ∧ s.ip = [] ∧ s.lpp = [] ∧ s.mode = .addr ∧ s.at_ = [] ∧
+  s.atq = false ∧ s.lld = false ∧ s.lpq = true ∧ s.aq = true ∧ w = '"' :: s.qt ++ ['"']
+def PD (w : List Char) (s : St) : Prop :=
+  s.sub = .domain ∧ s.mode = .addr ∧ s.ip = [] ∧ s.at_ = [] ∧ s.qt = [] ∧
+  s.dom.all localChar = true ∧ w = locOf s.lpp s.lpq ++ '@' :: s.dom
+def PB (w : List Char) (s : St) : Prop :=
+  s.sub = .domain ∧ s.mode = .bracket ∧ s.dom = [] ∧ s.qt = [] ∧
+  w = locOf s.lpp s.lpq ++ '@' :: '[' :: s.ip
+def PA (w : List Char) (s : St) : Prop :=
+  s.sub = .afterDomain ∧ s.mode = .addr ∧ s.dom = [] ∧ s.qt = [] ∧
+  w = locOf s.lpp s.lpq ++ '@' :: '[' :: s.ip ++ [']']
+/-- Bytes after `]`: refused at the end. -/
+def PZ (s : St) : Prop := s.sub = .afterDomain ∧ s.mode = .addr ∧ s.qt = [] ∧ s.at_ ≠ []
+
+/-- Every state reachable on input `w`. -/
+def Inv (w : List Char) (s : St) : Prop :=
+  s.bad = true ∨ s.oos = true ∨ PS s ∨ P1 w s ∨ P2 w s ∨ P3 w s ∨ PD w s ∨ PB w s ∨ PA w s ∨ PZ s
+
+theorem doomed_mono (s t : St) (h : doomed s) (h1 : s.mx = true → t.mx = true)
+    (h2 : s.abq = true → t.abq = true) (h3 : s.sp = true → t.sp = true)
+    (h4 : s.lld = true → t.lld = true)
+    (h5 : (s.lpq = true ∨ s.atq = true ∨ s.qt ≠ []) → (t.lpq = true ∨ t.atq = true ∨ t.qt ≠ [])) :
+    doomed t := by
+  rcases h with h | h | h | ⟨ha, hb⟩
+  · exact Or.inl (h1 h)
+  · exact Or.inr (Or.inl (h2 h))
+  · exact Or.inr (Or.inr (Or.inl (h3 h)))
+  · exact Or.inr (Or.inr (Or.inr ⟨h4 ha, h5 hb⟩))
+
+theorem inv_prevbs (w : List Char) (t : St) (p : Option Char) (b : Nat) (h : Inv w t) :
+    Inv w { t with prev := p, bs := b } := h
+
+section flush
+variable (s : St)
+@[simp] theorem fq_sub : (flushQt s).sub = s.sub := by unfold flushQt; split <;> rfl
+@[simp] theorem fq_mode : (flushQt s).mode = s.mode := by unfold flushQt; split <;> rfl
+@[simp] theorem fq_bad : (flushQt s).bad = s.bad := by unfold flushQt; split <;> rfl
+@[simp] theorem fq_oos : (flushQt s).oos = s.oos := by unfold flushQt; split <;> rfl
+@[simp] theorem fq_dom : (flushQt s).dom = s.dom := by unfold flushQt; split <;> rfl
+@[simp] theorem fq_ip : (flushQt s).ip = s.ip := by unfold flushQt; split <;> rfl
+@[simp] theorem fq_lpp : (flushQt s).lpp = s.lpp := by unfold flushQt; split <;> rfl
+@[simp] theorem fq_lpq : (flushQt s).lpq = s.lpq := by unfold flushQt; split <;> rfl
+@[simp] theorem fq_lld : (flushQt s).lld = s.lld := by unfold flushQt; split <;> rfl
+@[simp] theorem fq_mx : (flushQt s).mx = s.mx := by unfold flushQt; split <;> rfl
+@[simp] theorem fq_abq : (flushQt s).abq = s.abq := by unfold flushQt; split <;> rfl
+@[simp] theorem fq_sp : (flushQt s).sp = s.sp := by unfold flushQt; split <;> rfl
+@[simp] theorem fq_aq : (flushQt s).aq = s.aq := by unfold flushQt; split <;> rfl
+@[simp] theorem fq_qt : (flushQt s).qt = [] := by unfold flushQt; split <;> simp_all
+@[simp] theorem fq_at : (flushQt s).at_ = s.at_ ++ s.qt := by unfold flushQt; split <;> simp_all
+@[simp] theorem fq_atq : (flushQt s).atq = (s.atq || !s.qt.isEmpty) := by
+  unfold flushQt; split <;> simp_all
+end flush
+
+theorem at_late (w : List Char) (t : St) (h : t.sub ≠ .start) : Inv w (stepAt t) := by
+  refine Or.inl ?_
+  unfold stepAt
+  cases hs : t.sub <;> simp_all
+
+theorem at_doomed (w : List Char) (t : St) (hd : doomed t) : Inv w (stepAt t) := by
+  refine Or.inl ?_
+  unfold stepAt
+  rcases hd with h | h | h | ⟨h, h' | h' | h'⟩ <;> repeat' split <;> simp_all
+
+theorem at_P1 (w : List Char) (t : St) (c : Char) (hc : (c == '@') = true) (h1 : t.sub = .start)
+    (h2 : t.qt = []) (h3 : t.atq = false) (h4 : t.lpq = false) (h5 : t.lpp = [])
+    (h6 : t.mode = .addr) (h7 : t.ip = []) (h8 : t.dom = []) (hw : w = t.at_) :
+    Inv (w ++ [c]) (stepAt t) := by
+  simp only [beq_iff_eq] at hc; subst hc hw
+  unfold stepAt
+  simp only [h1, h2, h3, h4, h5]
+  repeat' split
+  all_goals first
+    | exact Or.inl rfl
+    | (refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_)))))); simp_all [PD, locOf]; done)
+
+theorem at_P3 (w : List Char) (t : St) (c : Char) (hc : (c == '@') = true) (h1 : t.sub = .start)
+    (h2 : t.at_ = []) (h3 : t.atq = false) (h4 : t.lpq = true) (h5 : t.lpp = [])
+    (h6 : t.mode = .addr) (h7 : t.ip = []) (h8 : t.dom = []) (hw : w = '"' :: t.qt ++ ['"']) :
+    Inv (w ++ [c]) (stepAt t) := by
+  simp only [beq_iff_eq] at hc; subst hc hw
+  unfold stepAt
+  simp only [h1, h2, h3, h4, h5]
+  repeat' split
+  all_goals first
+    | exact Or.inl rfl
+    | (refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_)))))); simp_all [PD, locOf]; done)
+
+theorem lit_na : isAtext '(' = false ∧ isAtext ' ' = false ∧ isAtext '\t' = false ∧
+    isAtext '<' = false ∧ isAtext ',' = false ∧ isAtext '>' = false ∧ isAtext '"' = false ∧
+    isAtext '@' = false ∧ isAtext '[' = false ∧ isAtext '.' = false := by decide
+
+/-- The byte classes stepAddr() distinguishes. -/
+theorem char_cases (c : Char) :
+    c = '(' ∨ c = ' ' ∨ c = '\t' ∨ c = '<' ∨ c = ',' ∨ c = '>' ∨ c = '"' ∨ c = '@' ∨ c = '[' ∨
+    c = '.' ∨ isAtext c = true ∨
+    (isAtext c = false ∧ c ≠ '(' ∧ c ≠ ' ' ∧ c ≠ '\t' ∧ c ≠ '<' ∧ c ≠ ',' ∧ c ≠ '>' ∧ c ≠ '"' ∧
+      c ≠ '@' ∧ c ≠ '[' ∧ c ≠ '.') := by
+  by_cases h1 : c = '('; · exact Or.inl h1
+  by_cases h2 : c = ' '; · exact Or.inr (Or.inl h2)
+  by_cases h3 : c = '\t'; · exact Or.inr (Or.inr (Or.inl h3))
+  by_cases h4 : c = '<'; · exact Or.inr (Or.inr (Or.inr (Or.inl h4)))
+  by_cases h5 : c = ','; · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h5))))
+  by_cases h6 : c = '>'; · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h6)))))
+  by_cases h7 : c = '"'; · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h7))))))
+  by_cases h8 : c = '@'; · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h8)))))))
+  by_cases h9 : c = '['
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h9))))))))
+  by_cases h10 : c = '.'
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h10)))))))))
+  cases ha : isAtext c
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
+      (Or.inr ⟨rfl, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩))))))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
+      (Or.inl rfl))))))))))
+
+macro "close_inv" : tactic => `(tactic| first
+  | exact Or.inl rfl
+  | exact Or.inr (Or.inl rfl)
+  | (refine Or.inr (Or.inr (Or.inl ⟨?_, ?_, ?_, ?_, ?_, doomed_mono _ _ ‹doomed _› ?_ ?_ ?_ ?_ ?_⟩)) <;> simp_all; done)
+  | (refine Or.inr (Or.inr (Or.inl ⟨?_, ?_, ?_, ?_, ?_, ?_⟩)) <;> simp_all [doomed]; done)
+  | (refine Or.inr (Or.inr (Or.inr (Or.inl ?_))); simp_all [P1]; done)
+  | (refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_)))); simp_all [P2]; done)
+  | (refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_))))); simp_all [P3]; done)
+  | (refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_)))))); simp_all [PD, locOf, localChar]; done)
+  | (refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_))))))); simp_all [PB]; done)
+  | (refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_)))))))); simp_all [PA]; done)
+  | (refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ?_)))))))); simp_all [PZ]; done)
+  | (apply at_late; simp_all; done)
+  | (apply at_P1 <;> simp_all; done)
+  | (apply at_P3 <;> simp_all; done)
+  | (apply at_doomed; apply doomed_mono _ _ ‹doomed _› <;> simp; done))
+
+/-- Split stepAddr() by byte class, then by the remaining guards. -/
+macro "addr_step" : tactic => `(tactic| (
+  rcases char_cases ‹Char› with h | h | h | h | h | h | h | h | h | h | h | ⟨h, n1, n2, n3, n4, n5, n6, n7, n8, n9, n10⟩
+  all_goals first
+    | (subst h; simp only [stepAddr, *, lit_na, Char.reduceBEq, Char.reduceBNe, Bool.or_true, Bool.true_or,
+         Bool.and_true, Bool.or_false, Bool.false_or, Bool.and_false, Bool.false_and, Bool.not_true,
+         Bool.not_false, ↓reduceIte])
+    | (obtain ⟨-, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, -, -⟩ := atext_facts h
+       simp only [stepAddr, *, beq_iff_eq, Bool.or_true, Bool.true_or, Bool.and_true, Bool.or_false,
+         Bool.false_or, Bool.and_false, Bool.false_and, ↓reduceIte, not_false_eq_true, decide_false,
+         decide_not, reduceCtorEq])
+    | simp only [stepAddr, *, beq_iff_eq, Bool.or_true, Bool.true_or, Bool.and_true, Bool.or_false,
+         Bool.false_or, Bool.and_false, Bool.false_and, ↓reduceIte, not_false_eq_true, decide_false,
+         decide_not, reduceCtorEq]
+  all_goals (repeat' split) <;> try close_inv))
+
+set_option maxHeartbeats 4000000 in
+theorem inv_S (w : List Char) (s : St) (c : Char) (h : PS s) :
+    Inv w (match s.mode with | .addr => stepAddr s c | .quote => stepQuote s c | .bracket => stepBracket s c) := by
+  have h' := h
+  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := h
+  cases hm : s.mode with
+  | bracket => exact absurd hm h5
+  | quote =>
+    simp only [stepQuote]
+    repeat' split
+    all_goals close_inv
+  | addr => addr_step
+
+theorem inv_1 (w : List Char) (s : St) (c : Char) (h : P1 w s) : Inv (w ++ [c]) (stepAddr s c) := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11⟩ := h
+  subst h11
+  addr_step
+  -- `"` after atoms: atom_before_quote or local_mixed_words, or a leading quote
+  all_goals cases hat : s.at_ with
+    | nil => close_inv
+    | cons a t => cases hb : ((a :: t).getLast? == some '.') <;> close_inv
+
+theorem inv_2 (w : List Char) (s : St) (c : Char) (h : P2 w s) : Inv (w ++ [c]) (stepQuote s c) := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := h
+  subst h9
+  simp only [stepQuote]
+  repeat' split
+  all_goals close_inv
+
+theorem inv_3 (w : List Char) (s : St) (c : Char) (h : P3 w s) : Inv (w ++ [c]) (stepAddr s c) := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, h11⟩ := h
+  subst h11
+  addr_step
+
+theorem inv_D (w : List Char) (s : St) (c : Char) (h : PD w s) : Inv (w ++ [c]) (stepAddr s c) := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
+  subst h7
+  addr_step
+
+theorem inv_B (w : List Char) (s : St) (c : Char) (h : PB w s) : Inv (w ++ [c]) (stepBracket s c) := by
+  obtain ⟨h1, h2, h3, h4, h5⟩ := h
+  subst h5
+  simp only [stepBracket]
+  repeat' split
+  all_goals close_inv
+
+theorem inv_A (w : List Char) (s : St) (c : Char) (h : PA w s) : Inv (w ++ [c]) (stepAddr s c) := by
+  obtain ⟨h1, h2, h3, h4, h5⟩ := h
+  subst h5
+  addr_step
+
+theorem inv_Z (w : List Char) (s : St) (c : Char) (h : PZ s) : Inv (w ++ [c]) (stepAddr s c) := by
+  obtain ⟨h1, h2, h3, h4⟩ := h
+  addr_step
+
+theorem inv_step (w : List Char) (s : St) (c : Char) (h : Inv w s) : Inv (w ++ [c]) (step s c) := by
+  unfold step
+  by_cases hbo : (s.bad || s.oos) = true
+  · rw [ite_eq_left hbo]
+    simp only [Bool.or_eq_true] at hbo
+    rcases hbo with hb | ho
+    · exact Or.inl hb
+    · exact Or.inr (Or.inl ho)
+  rw [ite_eq_right hbo]
+  split
+  · exact Or.inr (Or.inl rfl)
+  apply inv_prevbs
+  rcases h with hb | ho | hS | h1 | h2 | h3 | hD | hB | hA | hZ
+  · simp [hb] at hbo
+  · simp [ho] at hbo
+  · exact inv_S _ s c hS
+  · rw [h1.2.2.2.2.1]; exact inv_1 w s c h1
+  · rw [h2.2.2.2.2.1]; exact inv_2 w s c h2
+  · rw [h3.2.2.2.2.1]; exact inv_3 w s c h3
+  · rw [hD.2.1]; exact inv_D w s c hD
+  · rw [hB.2.1]; exact inv_B w s c hB
+  · rw [hA.2.1]; exact inv_A w s c hA
+  · rw [hZ.2.1]; exact inv_Z w s c hZ
+
+theorem inv_run (w : List Char) : Inv w (run w) := by
+  suffices ∀ r p : List Char, Inv p (run p) → Inv (p ++ r) (run (p ++ r)) from
+    this w [] (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun _ => rfl, rfl⟩))))
+  intro r
+  induction r with
+  | nil => intro p h; simpa using h
+  | cons c r ih =>
+    intro p h
+    have e : p ++ c :: r = (p ++ [c]) ++ r := by simp
+    rw [e]
+    apply ih
+    rw [run, List.foldl_append]
+    exact inv_step p _ c h
+
+
+theorem ite_eq_v {P : Prop} [Decidable P] {a b c : Verdict} :
+    (if P then a else b) = c ↔ (P ∧ a = c) ∨ (¬P ∧ b = c) := by
+  by_cases h : P <;> simp [h]
+
+theorem finish_accept (s : St) (h : finish s = .accept) :
+    s.oos = false ∧ s.bad = false ∧ s.mode = .addr ∧ s.at_ = [] ∧ s.ip = [] ∧ s.dom ≠ [] ∧
+    validDomainName s.dom = true ∧ localOk s.lpp s.lpq = true := by
+  unfold finish at h
+  by_cases hq : dottedQuad s.dom = true
+  · have hne := (dottedQuad_facts _ hq).2.1
+    simp only [hq, ↓reduceIte, ite_eq_v, reduceCtorEq, and_false, false_and, or_false, false_or] at h
+    simp at h
+    exact absurd h.2.2.2.2.2.2 hne
+  · simp only [hq, Bool.false_eq_true, ↓reduceIte, ite_eq_v, reduceCtorEq, and_false, false_and, or_false,
+      false_or] at h
+    simp at h
+    obtain ⟨h1, ⟨⟨⟨h2, h3⟩, h4⟩, -⟩, -, -, -, h6, h7, h8, -, -, h9⟩ := h
+    have hd : s.dom ≠ [] := by simpa [h9] using h7
+    exact ⟨h1, h2, h3, h4, h9, hd, h6 hd, h8⟩
+
+theorem finish_ip (s : St) (ip : List Char) (h : finish s = .acceptIfIp ip) :
+    s.oos = false ∧ s.bad = false ∧ s.mode = .addr ∧ s.at_ = [] ∧ localOk s.lpp s.lpq = true ∧
+    ((dottedQuad s.dom = true ∧ ip = s.dom) ∨ (s.dom = [] ∧ ip = s.ip ∧ ip ≠ [])) := by
+  unfold finish at h
+  by_cases hq : dottedQuad s.dom = true
+  · simp only [hq, ↓reduceIte, ite_eq_v, reduceCtorEq, and_false, false_and, or_false, false_or,
+      Verdict.acceptIfIp.injEq] at h
+    simp at h
+    obtain ⟨h1, ⟨⟨⟨h2, h3⟩, h4⟩, -⟩, -, -, h5, -, -, h6⟩ := h
+    exact ⟨h1, h2, h3, h4, h5, Or.inl ⟨hq, h6.symm⟩⟩
+  · simp only [hq, Bool.false_eq_true, ↓reduceIte, ite_eq_v, reduceCtorEq, and_false, false_and, or_false,
+      false_or, Verdict.acceptIfIp.injEq] at h
+    simp at h
+    obtain ⟨h1, ⟨⟨⟨h2, h3⟩, h4⟩, -⟩, -, h5, -, -, -, h6, -, -, h7, h8⟩ := h
+    exact ⟨h1, h2, h3, h4, h6, Or.inr ⟨h5 h7, h8.symm, h8 ▸ h7⟩⟩
+
+theorem mem_atSplits (l d : List Char) : (l, d) ∈ atSplits (l ++ '@' :: d) := by
+  induction l with
+  | nil => simp [atSplits]
+  | cons x t ih =>
+    simp only [List.cons_append, atSplits, List.mem_append, List.mem_map]
+    exact Or.inr ⟨(t, d), ih, rfl⟩
+
+theorem mailbox_of (litOk : List Char → Bool) (l d : List Char) (hl : localPart l = true)
+    (hd : (domain d || addressLiteral litOk d) = true) : mailbox litOk (l ++ '@' :: d) = true := by
+  unfold mailbox
+  exact List.any_eq_true.mpr ⟨(l, d), mem_atSplits l d, by simp [hl, hd]⟩
+
+theorem localPart_locOf (lp : List Char) (lq : Bool) (h : localOk lp lq = true) :
+    localPart (locOf lp lq) = true := by
+  cases lq with
+  | false =>
+    simp only [localOk, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true] at h
+    simp [locOf, localPart, dotString_eq, h.2]
+  | true =>
+    simp only [localOk, ↓reduceIte, Bool.and_eq_true, quotedContentOk_eq] at h
+    have e := quotedString_of_qcontent lp
+    simp only [List.cons_append] at e
+    simp [locOf, localPart, e, h.2]
+
+/-- **Soundness on the whole modelled scope.** For every ASCII input with no CFWS and
+    no angle-addr, an address `rfc5321()` accepts is an RFC 5321 Mailbox; one it
+    leaves to the IP check is a Mailbox whenever that check is at least as strict
+    as the literal grammar. -/
+theorem sound (ipOk litOk : List Char → Bool) (hlit : ∀ x, ipOk x = true → litOk x = true)
+    (w : List Char) :
+    (model w = .accept → mailbox litOk w = true) ∧
+    (∀ ip, model w = .acceptIfIp ip → ipOk ip = true → mailbox litOk w = true) := by
+  have hi := inv_run w
+  refine ⟨fun h => ?_, fun ip h hok => ?_⟩
+  · obtain ⟨ho, hb, hm, hat, hip, hd, hv, hl⟩ := finish_accept _ h
+    rcases hi with h' | h' | h' | h' | h' | h' | h' | h' | h' | h'
+    · simp_all
+    · simp_all
+    · exact absurd h'.2.1 hd
+    · exact absurd h'.2.1 hd
+    · exact absurd h'.2.1 hd
+    · exact absurd h'.2.1 hd
+    · obtain ⟨-, -, -, -, -, -, hw⟩ := h'
+      rw [hw]
+      rw [validDomainName_eq, Bool.and_eq_true] at hv
+      exact mailbox_of litOk _ _ (localPart_locOf _ _ hl) (by simp [hv.1])
+    · simp_all [PB]
+    · exact absurd h'.2.2.1 hd
+    · exact absurd hat h'.2.2.2
+  · obtain ⟨ho, hb, hm, hat, hl, hip⟩ := finish_ip _ ip h
+    rcases hi with h' | h' | h' | h' | h' | h' | h' | h' | h' | h'
+    · simp_all
+    · simp_all
+    · rcases hip with ⟨hq, -⟩ | ⟨-, e, hne⟩
+      · rw [h'.2.1] at hq; exact absurd hq (by decide)
+      · exact absurd (e.trans h'.2.2.1) hne
+    · rcases hip with ⟨hq, -⟩ | ⟨-, e, hne⟩
+      · rw [h'.2.1] at hq; exact absurd hq (by decide)
+      · exact absurd (e.trans h'.2.2.1) hne
+    · simp_all [P2]
+    · rcases hip with ⟨hq, -⟩ | ⟨-, e, hne⟩
+      · rw [h'.2.1] at hq; exact absurd hq (by decide)
+      · exact absurd (e.trans h'.2.2.1) hne
+    · obtain ⟨-, -, hpi, -, -, -, hw⟩ := h'
+      rcases hip with ⟨hq, -⟩ | ⟨-, e, hne⟩
+      · rw [hw]
+        exact mailbox_of litOk _ _ (localPart_locOf _ _ hl) (by simp [(dottedQuad_facts _ hq).2.2.2])
+      · exact absurd (e.trans hpi) hne
+    · simp_all [PB]
+    · obtain ⟨-, -, hdm, -, hw⟩ := h'
+      rcases hip with ⟨hq, -⟩ | ⟨-, e, -⟩
+      · rw [hdm] at hq; exact absurd hq (by decide)
+      · rw [hw, ← e]
+        have e2 : ∀ l : List Char, l ++ '@' :: '[' :: ip ++ [']'] = l ++ '@' :: ('[' :: ip ++ [']']) := by
+          intro l; simp
+        rw [e2]
+        exact mailbox_of litOk _ _ (localPart_locOf _ _ hl) (by simp [addressLiteral, hlit ip hok])
+    · exact absurd hat h'.2.2.2
+
 end Mailbox
 
 #print axioms Mailbox.dot_mailbox
@@ -1373,9 +1753,9 @@ end Mailbox
 #print axioms Mailbox.quotedString_of_qcontent
 #print axioms Mailbox.lit_mailbox
 #print axioms Mailbox.lit_sound
-#print axioms Mailbox.mixed_words_accepted
-#print axioms Mailbox.stray_angle_accepted
-#print axioms Mailbox.not_sound
+#print axioms Mailbox.sound
+#print axioms Mailbox.mixed_words_rejected
+#print axioms Mailbox.stray_angle_rejected
 #print axioms Mailbox.leading_slash_rejected
 #print axioms Mailbox.empty_quoted_rejected
 #print axioms Mailbox.dotted_quad_to_ip

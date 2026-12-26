@@ -665,7 +665,12 @@ class Parse
             // domain-literal (`<user@[1.2.3.4]>`, `]` transitions to AFTER_DOMAIN)
             // or trailing CFWS reaches — but only when a domain or IP is actually
             // present, so `<user@ >` / `<user@[]>` still fail.
-            if (self::STATE_DOMAIN == $ctx->subState
+            if (!$ctx->in_angle_addr) {
+                // RFC 5322 §3.4: '>' only closes an angle-addr.
+                $ctx->invalid = true;
+                $ctx->invalid_reason = "Closing '>' without an opening '<'";
+                $ctx->invalid_reason_code = Err::UnmatchedClosingAngle;
+            } elseif (self::STATE_DOMAIN == $ctx->subState
                 || (self::STATE_AFTER_DOMAIN == $ctx->subState
                     && ('' !== $ctx->domain || '' !== $ctx->ip))) {
                 $ctx->subState = self::STATE_AFTER_DOMAIN;
@@ -685,6 +690,8 @@ class Parse
                 $pending = self::STATE_LOCAL_PART == $ctx->subState ? $ctx->local_part_parsed : $ctx->address_temp;
                 if ($pending !== '' && !str_ends_with($pending, '.')) {
                     $ctx->atom_before_quote = true;
+                } elseif ($pending !== '') {
+                    $ctx->local_mixed_words = true;
                 }
                 $ctx->state = self::STATE_QUOTE;
             }
@@ -721,6 +728,9 @@ class Parse
                     $ctx->quote_temp = '';
                     $ctx->local_part_quoted = true;
                 }
+                if ($ctx->local_part_quoted) {
+                    $ctx->local_mixed_words = true;
+                }
                 if ($ctx->local_part_parsed === '' && !$ctx->local_part_quoted && !$this->options->allowObsLocalPart) {
                     // Leading dots only allowed when obs-local-part is enabled
                     $ctx->invalid = true;
@@ -743,6 +753,9 @@ class Parse
                     $ctx->address_temp .= $ctx->quote_temp;
                     $ctx->address_temp_quoted = true;
                     $ctx->quote_temp = '';
+                }
+                if ($ctx->address_temp_quoted) {
+                    $ctx->local_mixed_words = true;
                 }
                 $ctx->address_temp .= $curChar;
                 ++$ctx->address_temp_period;
@@ -965,6 +978,13 @@ class Parse
             $ctx->invalid = true;
             $ctx->invalid_reason = "Email address can not end with '.' before the '@'";
             $ctx->invalid_reason_code = Err::LocalPartContainsInvalidChars;
+        } elseif ($ctx->local_mixed_words && $this->options->validateQuotedContent && !$this->options->allowObsLocalPart) {
+            // RFC 5321 §4.1.2 Local-part is Dot-string / Quoted-string, so a
+            // Quoted-string is the whole local part. RFC 5322 §3.4.1 still allows
+            // word *("." word) as obs-local-part.
+            $ctx->invalid = true;
+            $ctx->invalid_reason = 'A quoted word cannot be joined to other words with \'.\'; quote the whole local part';
+            $ctx->invalid_reason_code = Err::ObsLocalPartNotAllowed;
         } elseif ($ctx->local_atom_split_by_comment) {
             // The `@` confirms this was an addr-spec local part, so the comment
             // that split its atext (RFC 5322 §3.2.3) is invalid here.
@@ -1258,6 +1278,7 @@ class Parse
         }
         $ctx->atom_before_quote = false;
         $ctx->local_leading_dot = false;
+        $ctx->local_mixed_words = false;
 
         if ($ctx->quote_temp !== '') {
             $ctx->name_parsed .= $ctx->quote_temp;

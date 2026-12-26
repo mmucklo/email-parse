@@ -6,11 +6,12 @@ package; only the drift test for `lean/ParserModel.lean` runs in CI.
 
 What is proven about the parser itself is narrow: `lean/ParserModel.lean`
 covers `parseSingle()` under `rfc5321()` for one ASCII address with no CFWS and
-no angle-addr, and its theorems cover three address shapes (below). Not
-covered: comments and folding whitespace, display names and `<...>`, groups,
-batches (`parseMultiple()`, `parseStream()`), the other presets, UTF-8, and
-local parts that mix quoted and unquoted words. `bounded/` checks every input
-up to a fixed length, which is testing, not proof.
+no angle-addr. On that scope it proves soundness for every input (whatever is
+accepted is an RFC 5321 Mailbox) and the exact verdict for three address
+shapes (below). Not covered: comments and folding whitespace, display names and
+`<...>`, groups, batches (`parseMultiple()`, `parseStream()`), the other
+presets, and UTF-8. `bounded/` checks every input up to a fixed length, which
+is testing, not proof.
 
 ## `tla/`: Rector setter rewrite ownership (TLA+)
 
@@ -59,18 +60,19 @@ test) is left open; the model's verdict there is "accept iff the IP check
 passes". In the domain, idn_to_ascii() is replaced by "invalid", which is
 what it yields for every ASCII byte that reaches it.
 
-Proven for inputs of any length (`l`, `d` over atext and `.`; `q` any RFC 5321
-`*QcontentSMTP`; `ip` ASCII without `]`):
+Proven for inputs of any length (`w` any input; `l`, `d` over atext and `.`;
+`q` any RFC 5321 `*QcontentSMTP`; `ip` ASCII without `]`):
 
 | Theorem | Statement |
 |---|---|
+| `sound` | Any `w` the model accepts is an RFC 5321 Mailbox; one it leaves to the IP check is a Mailbox given an IP check at least as strict as the §4.1.3 literal grammar. |
 | `dot_mailbox` | The verdict on `l@d` is `dotVerdict l d`. |
 | `dot_accept_iff` | `l@d` is accepted iff it is an RFC 5321 Mailbox, not a dotted quad, does not start with `/` or `\|`, has a dot in the domain, and is within the label (63), domain (255), local-part (64) and total (254) limits. |
 | `dot_ip` | A dotted-quad domain goes to the IP check, though it is a valid RFC 5321 Domain. |
 | `quoted_mailbox` | The verdict on `"q"@d` is `quotedVerdict q d`: accepted unless `q` is empty or a limit is exceeded, escaped quotes and backslashes included. |
 | `lit_mailbox` | The verdict on `l@[ip]` is `litVerdict l ip`. |
 | `lit_sound` | An accepted `l@[ip]` is an RFC 5321 Mailbox, given an IP check at least as strict as the §4.1.3 literal grammar. |
-| `not_sound` | Acceptance is not sound in general: `"a".b@a.co` and `a@b.co>` are accepted, neither is an RFC 5321 Mailbox. |
+| `mixed_words_rejected`, `stray_angle_rejected` | `"a".b@a.co`, `b."a"@a.co`, `"a"."b"@a.co`, `a@b.co>` and `a@[1.1.1.1]>` are refused. |
 | `leading_slash_rejected`, `empty_quoted_rejected`, `dotted_quad_to_ip` | `/a@b.co`, `""@a.co` and `a@10.0.0.1` are RFC 5321 Mailboxes the parser refuses. |
 
 Drift check. `lean --run ParserModel.lean ParserModel.golden` writes the
@@ -82,6 +84,13 @@ side that alters a verdict fails the test until the model and the golden file
 are updated. The model also agrees with the parser on every string of up to six
 bytes over the same 12 bytes and up to seven over `a . @ " \ - >` (3.8 million
 inputs), checked once.
+
+`sound` is proven by an invariant over every prefix of the input: each
+reachable state is rejected, out of scope, a local part already bound to be
+refused at `@`, or one of the phases (atoms, quoted-string, after the quote,
+domain, literal, after `]`) with the input read so far written out from the
+stored fields. `finish` accepts only from the domain and after-`]` phases,
+where that prefix is literally `local-part "@" domain`.
 
 ```bash
 cd lean && lean ParserModel.lean                          # check the proofs

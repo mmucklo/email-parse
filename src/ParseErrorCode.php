@@ -29,6 +29,9 @@ enum ParseErrorCode: string
     /** Closing '>' encountered without a preceding domain. */
     case MissingDomainBeforeClosingAngle = 'missing_domain_before_closing_angle';
 
+    /** Closing '>' with no opening '<' (RFC 5322 §3.4 angle-addr). */
+    case UnmatchedClosingAngle = 'unmatched_closing_angle';
+
     /** Unescaped '"' appeared in a position where a quote is not allowed. */
     case MisplacedQuote = 'misplaced_quote';
 
@@ -127,6 +130,9 @@ enum ParseErrorCode: string
     /** Quoted-string local-part (RFC 5322 §3.2.4) when `allowQuotedString = false`. */
     case QuotedStringNotAllowed = 'quoted_string_not_allowed';
 
+    /** Quoted word joined by '.' to another word (`"a".b`) when `validateQuotedContent` is on: RFC 5321 §4.1.2 has no such form. */
+    case ObsLocalPartNotAllowed = 'obs_local_part_not_allowed';
+
     /** Empty quoted local-part `""@domain` when rejected (RFC 5321 EID 5414). */
     case EmptyQuotedLocalPart = 'empty_quoted_local_part';
 
@@ -223,6 +229,7 @@ enum ParseErrorCode: string
             self::Utf8NotAllowedInLocalPart,
             self::Utf8NotAllowedInDomain,
             self::QuotedStringNotAllowed,
+            self::ObsLocalPartNotAllowed,
             self::DomainLiteralNotAllowed,
             self::C0ControlInLocalPart,
             self::C1ControlInLocalPart,
