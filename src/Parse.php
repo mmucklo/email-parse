@@ -649,6 +649,17 @@ class Parse
             }
         }
 
+        if ($ctx->comment_after_domain_atext) {
+            $ctx->comment_after_domain_atext = false;
+            // RFC 5322 §3.2.3: CFWS surrounds an atom, never splits it. Joining the
+            // halves would name another domain (`a@goo(c)gle.com`).
+            if ($curChar > "\x7f" || preg_match('/[A-Za-z0-9_\-!#$%&\'*+\/=?^`{|}~]/', $curChar)) {
+                $ctx->invalid = true;
+                $ctx->invalid_reason = 'A comment cannot appear between characters of a domain label';
+                $ctx->invalid_reason_code = Err::AtextAfterComment();
+            }
+        }
+
         if ('(' == $curChar) {
             // Handle comment
             $ctx->state = self::STATE_COMMENT;
@@ -733,10 +744,11 @@ class Parse
                 } elseif ($pending !== '') {
                     $ctx->local_mixed_words = true;
                 }
+                $ctx->local_after_dot = false;
                 $ctx->state = self::STATE_QUOTE;
             }
         } elseif ('@' == $curChar) {
-            $this->handleAddressAt($ctx, $prevChar);
+            $this->handleAddressAt($ctx);
         } elseif ('[' == $curChar) {
             // A domain literal ("[...]") is the entire domain (RFC 5322 §3.4.1),
             // so '[' is only valid at the start of the domain — not in the local
@@ -756,7 +768,7 @@ class Parse
             }
         } elseif ('.' == $curChar) {
             // Period placement (RFC 5322 §3.4) — inlined as it is per-character hot.
-            if ('.' == $prevChar && !$this->options->allowObsLocalPart) {
+            if (('.' == $prevChar || $ctx->local_after_dot) && !$this->options->allowObsLocalPart) {
                 // Consecutive dots only allowed when obs-local-part is enabled
                 $ctx->invalid = true;
                 $ctx->invalid_reason = "Email address should not contain two dots '.' in a row";
@@ -778,6 +790,7 @@ class Parse
                     $ctx->invalid_reason_code = Err::LeadingDot();
                 } else {
                     $ctx->local_part_parsed .= $curChar;
+                    $ctx->local_after_dot = true;
                 }
             } elseif (self::STATE_DOMAIN == $ctx->subState) {
                 $ctx->domain .= $curChar;
@@ -798,6 +811,7 @@ class Parse
                     $ctx->local_mixed_words = true;
                 }
                 $ctx->address_temp .= $curChar;
+                $ctx->local_after_dot = true;
                 ++$ctx->address_temp_period;
             } else {
                 // RFC 5322 §3.4: a period is not an atext character and is not
@@ -807,6 +821,7 @@ class Parse
                 $ctx->invalid_reason_code = Err::StrayPeriod();
             }
         } elseif (preg_match('/[A-Za-z0-9_\-!#$%&\'*+\/=?^`{|}~]/', $curChar)) {
+            $ctx->local_after_dot = false;
             // atext (RFC 5322 §3.2.3) — the per-character hot path; inlined to keep
             // one call per character. Appends to the local-part, display name,
             // domain or pending word per the sub-state.
@@ -890,6 +905,7 @@ class Parse
                     && $ctx->local_part_parsed === ''
                     && $ctx->address_temp === ''
                     && $ctx->quote_temp === ''
+                    && !$ctx->local_part_quoted
                 ) {
                     // Leading CFWS inside angle-addr: "<  local@domain>".
                     $cfwsAbsorbed = true;
@@ -920,13 +936,18 @@ class Parse
         if ($cfwsAbsorbed) {
             // Silently skip the whitespace character; state unchanged.
         } elseif ($foundComment) {
-            if (self::STATE_DOMAIN == $ctx->subState) {
+            if (self::STATE_DOMAIN == $ctx->subState && $ctx->domain === '' && $ctx->ip === ''
+                && !($ctx->multiple && $this->options->strictMultiWhitespace)) {
+                // Leading CFWS of the domain: "local@ (comment)domain".
+            } elseif (self::STATE_DOMAIN == $ctx->subState) {
                 $ctx->subState = self::STATE_AFTER_DOMAIN;
-            } elseif (self::STATE_LOCAL_PART == $ctx->subState) {
+            } elseif (self::STATE_LOCAL_PART == $ctx->subState && $ctx->multiple && $this->options->strictMultiWhitespace) {
                 $ctx->invalid = true;
                 $ctx->invalid_reason = 'Email address contains whitespace';
                 $ctx->invalid_reason_code = Err::WhitespaceInAddress();
             }
+            // Otherwise CFWS next to a local-part word (`<a (c)@b>`); the comment
+            // handler flags text that resumes the word after it.
         } elseif (
             $ctx->in_angle_addr
             && self::STATE_DOMAIN == $ctx->subState
@@ -990,7 +1011,7 @@ class Parse
      * STATE_ADDRESS '@' handling: reject a misplaced '@', start an obs-route, or
      * flush the accumulated word(s) into the local-part and enter the domain.
      */
-    private function handleAddressAt(ParseContext $ctx, ?string $prevChar): void
+    private function handleAddressAt(ParseContext $ctx): void
     {
         // Dot placement for an unquoted local part is checked by validateLocalPart();
         // once a quoted word is involved the local part is validated as quoted, so
@@ -1017,7 +1038,7 @@ class Parse
             $ctx->invalid = true;
             $ctx->invalid_reason = "Email address can not start with '.'";
             $ctx->invalid_reason_code = Err::LeadingDot();
-        } elseif ($hasQuotedWord && !$this->options->allowObsLocalPart && $this->options->rejectC0Controls && '.' === $prevChar) {
+        } elseif ($hasQuotedWord && !$this->options->allowObsLocalPart && $this->options->rejectC0Controls && $ctx->local_after_dot) {
             // Same split as validateLocalPart(): trailing dots stay legal in the
             // legacy (non-dot-atom) configuration for v2.x compatibility.
             $ctx->invalid = true;
@@ -1055,6 +1076,7 @@ class Parse
             $ctx->obs_route = '@';
         } else {
             $ctx->subState = self::STATE_DOMAIN;
+            $ctx->local_after_dot = false;
             // A trailing quoted word after earlier words ("x"."y", x."y")
             // is the final word of an obs-local-part (RFC 5322 §3.4.1:
             // word *("." word), word = atom / quoted-string). Flush it onto
@@ -1121,6 +1143,7 @@ class Parse
                 $ctx->local_part_quoted = true;
             }
 
+            $ctx->local_after_dot = false;
             $isUtf8 = $this->isUtf8Char($curChar);
 
             if ($isUtf8 && $this->options->allowUtf8LocalPart) {
@@ -1276,6 +1299,8 @@ class Parse
                 if ((self::STATE_LOCAL_PART === $ctx->subState || self::STATE_START === $ctx->subState)
                     && ('' !== $ctx->address_temp || '' !== $ctx->local_part_parsed || $ctx->local_part_quoted)) {
                     $ctx->comment_after_local_atext = true;
+                } elseif (self::STATE_DOMAIN === $ctx->subState && '' !== $ctx->domain && '.' !== substr($ctx->domain, -1)) {
+                    $ctx->comment_after_domain_atext = true;
                 }
             } else {
                 // Nested comment closing parenthesis
@@ -1314,9 +1339,9 @@ class Parse
      */
     private function handleQuote(ParseContext $ctx): void
     {
-        // An atom directly before a quoted word is two phrase words (RFC 5322
-        // §3.2.5); join them in order rather than dropping or reordering the atom.
-        if ($ctx->atom_before_quote && $ctx->address_temp !== '' && $ctx->quote_temp !== '') {
+        // Text pending before a quoted word belongs to the same phrase (RFC 5322
+        // §3.2.5); join them in order so none of it leaks into the local part.
+        if ($ctx->address_temp !== '' && $ctx->quote_temp !== '') {
             $ctx->address_temp .= $ctx->quote_temp;
             $ctx->address_temp_quoted = true;
             $ctx->quote_temp = '';
@@ -1324,6 +1349,7 @@ class Parse
         $ctx->atom_before_quote = false;
         $ctx->local_leading_dot = false;
         $ctx->local_mixed_words = false;
+        $ctx->local_after_dot = false;
 
         if ($ctx->quote_temp !== '') {
             $ctx->name_parsed .= $ctx->quote_temp;

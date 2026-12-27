@@ -220,6 +220,18 @@ final class ParseContext
 
     /**
      * @var bool
+     * True while the last local-part token is a '.', across CFWS (`"a". @b`).
+     */
+    public $local_after_dot = false;
+
+    /**
+     * @var bool
+     * True just after a comment that followed a domain atom (`a@b(c)`).
+     */
+    public $comment_after_domain_atext = false;
+
+    /**
+     * @var bool
      * True when an empty quoted-string (`""`) was read as a display-name word.
      */
     public $name_empty_quoted = false;
@@ -289,6 +301,8 @@ final class ParseContext
         $this->comments = [];
         $this->in_angle_addr = false;
         $this->had_angle_addr = false;
+        $this->local_after_dot = false;
+        $this->comment_after_domain_atext = false;
         $this->name_empty_quoted = false;
         $this->obs_route = '';
     }

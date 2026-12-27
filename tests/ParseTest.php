@@ -2134,4 +2134,74 @@ class ParseTest extends \PHPUnit\Framework\TestCase
             return $a->invalid;
         }, $r->emailAddresses));
     }
+
+    /**
+     * CFWS in names, angle-addr and domains (RFC 5322 §3.2.2-3.4).
+     *
+     * @return iterable<string, array{string, ?ParseErrorCode, string}>
+     */
+    public static function cfwsProvider(): iterable
+    {
+        $rejected = [
+            'a@goo(c)gle.com' => ParseErrorCode::AtextAfterComment(),
+            'J <a@goo(c)gle.com>' => ParseErrorCode::AtextAfterComment(),
+            'a@goo(c)(d)gle.com' => ParseErrorCode::AtextAfterComment(),
+            '."q"<"q"@a.co>' => ParseErrorCode::UnquotedPeriodInDisplayName(),
+            '<"" a@a.co>' => ParseErrorCode::WhitespaceInAddress(),
+            '<a (c) b@a.co>' => ParseErrorCode::WhitespaceInAddress(),
+            '<a (c)b@a.co>' => ParseErrorCode::AtextAfterComment(),
+        ];
+        foreach ($rejected as $in => $code) {
+            yield "rejects {$in}" => [$in, $code, ''];
+        }
+        $accepted = [
+            'a@ (c)b.co' => 'a@b.co',
+            'a@(c) b.co' => 'a@b.co',
+            'a@ (c)[1.1.1.1]' => 'a@[1.1.1.1]',
+            'a@b.co(c)' => 'a@b.co',
+            'a@b(c).co' => 'a@b.co',
+            '<a (c)@b.co>' => 'a@b.co',
+            '< (c)a@b.co>' => 'a@b.co',
+            '<"q" (c)@b.co>' => '"q"@b.co',
+        ];
+        foreach ($accepted as $in => $address) {
+            yield "accepts {$in}" => [$in, null, $address];
+        }
+    }
+
+    /**
+     * @dataProvider cfwsProvider
+     */
+    public function testCfwsPlacement(string $input, ?ParseErrorCode $code, string $address): void
+    {
+        foreach ([ParseOptions::rfc5321(), ParseOptions::rfc6531(), ParseOptions::rfc5322(), ParseOptions::rfc2822(), new ParseOptions()] as $o) {
+            $r = (new Parse(null, $o))->parseSingle($input);
+            $this->assertSame($code, $r->invalidReasonCode, $input);
+            if ($code === null) {
+                $this->assertSame($address, $r->simpleAddress, $input);
+            }
+        }
+    }
+
+    /**
+     * Dot rules hold across CFWS: `"a". @b` ends with a dot, `a.(c)."b"@c` doubles one.
+     */
+    public function testDotPlacementAcrossCfws(): void
+    {
+        $parser = new Parse(null, ParseOptions::rfc5322());
+        foreach (['"a". @b.co', '"a".(c)@b.co', '<"a".(c)@b.co>'] as $in) {
+            $this->assertSame(ParseErrorCode::LocalPartContainsInvalidChars(), $parser->parseSingle($in)->invalidReasonCode, $in);
+        }
+        foreach (['a.(c)."b"@b.co', '"a".(c).b@b.co', '<a.(c)."b"@b.co>'] as $in) {
+            $this->assertSame(ParseErrorCode::ConsecutiveDots(), $parser->parseSingle($in)->invalidReasonCode, $in);
+        }
+    }
+
+    public function testStrictMultiWhitespaceStillRejectsFoldsAroundComments(): void
+    {
+        $parser = new Parse(null, ParseOptions::rfc5322()->withStrictMultiWhitespace(true));
+        foreach (['<a (c)@b.co>', 'a@ (c)b.co'] as $in) {
+            $this->assertFalse($parser->parseMultiple($in)->success, $in);
+        }
+    }
 }
