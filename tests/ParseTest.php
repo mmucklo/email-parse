@@ -793,6 +793,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
             ['withIncludeDomainAscii',         true,  'includeDomainAscii'],
             ['withValidateDisplayNamePhrase',  true,  'validateDisplayNamePhrase'],
             ['withStrictIdna',                 true,  'strictIdna'],
+            ['withAllowNameWithoutAngleAddr',  false, 'allowNameWithoutAngleAddr'],
             ['withUseWhitespaceAsSeparator',   false, null],
         ];
         foreach ($cases as [$method, $value, $property]) {
@@ -1166,6 +1167,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
                 'includeDomainAscii' => false,
                 'validateDisplayNamePhrase' => false,
                 'strictIdna' => false,
+                'allowNameWithoutAngleAddr' => false,
                 'allowObsRoute' => false,
             ]],
             'rfc6531' => [ParseOptions::rfc6531(), [
@@ -1185,6 +1187,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
                 'includeDomainAscii' => true,
                 'validateDisplayNamePhrase' => false,
                 'strictIdna' => true,
+                'allowNameWithoutAngleAddr' => false,
                 'allowObsRoute' => false,
             ]],
             'rfc5322' => [ParseOptions::rfc5322(), [
@@ -1204,6 +1207,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
                 'includeDomainAscii' => false,
                 'validateDisplayNamePhrase' => false,
                 'strictIdna' => false,
+                'allowNameWithoutAngleAddr' => false,
                 'allowObsRoute' => true,
             ]],
             'rfc2822' => [ParseOptions::rfc2822(), [
@@ -1223,6 +1227,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
                 'includeDomainAscii' => false,
                 'validateDisplayNamePhrase' => false,
                 'strictIdna' => false,
+                'allowNameWithoutAngleAddr' => true,
                 'allowObsRoute' => true,
             ]],
         ];
@@ -1271,6 +1276,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
             \Email\ParseErrorCode::Utf8NotAllowedInDomain(),
             \Email\ParseErrorCode::QuotedStringNotAllowed(),
             \Email\ParseErrorCode::ObsLocalPartNotAllowed(),
+            \Email\ParseErrorCode::NameWithoutAngleAddr(),
             \Email\ParseErrorCode::DomainLiteralNotAllowed(),
             \Email\ParseErrorCode::C0ControlInLocalPart(),
             \Email\ParseErrorCode::C1ControlInLocalPart(),
@@ -1298,7 +1304,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
         }
 
         // Every Warning entry must be a real case (catches typos in the list above).
-        $this->assertCount(17, $warning);
+        $this->assertCount(18, $warning);
     }
 
     public function testParseStreamYieldsTypedObjects(): void
@@ -2069,5 +2075,63 @@ class ParseTest extends \PHPUnit\Framework\TestCase
         $this->assertCount(2, $r->emailAddresses);
         $this->assertFalse($r->emailAddresses[0]->invalid);
         $this->assertSame(ParseErrorCode::UnmatchedClosingAngle(), $r->emailAddresses[1]->invalidReasonCode);
+    }
+
+    /**
+     * @return iterable<string, array{string, ParseOptions, bool}>
+     */
+    public static function nameWithoutAngleAddrProvider(): iterable
+    {
+        $bare = ['J x@a.co', 'J D x@a.co', '"J" x@a.co', '"" x@a.co', '""(c) x@a.co', 'J (c) x@a.co', 'J "x" @a.co'];
+        // RFC 5322 §3.4: mailbox = name-addr / addr-spec.
+        foreach (['rfc5321' => ParseOptions::rfc5321(), 'rfc6531' => ParseOptions::rfc6531(), 'rfc5322' => ParseOptions::rfc5322()] as $name => $o) {
+            foreach ($bare as $in) {
+                yield "{$name} rejects {$in}" => [$in, $o, true];
+            }
+            foreach (['x@a.co', ' x@a.co', '(c) x@a.co', 'x@a.co (c)', 'x @a.co', '"x" @a.co', '<x@a.co>', 'J <x@a.co>', '"J" <x@a.co>', '"" <x@a.co>'] as $in) {
+                yield "{$name} accepts {$in}" => [$in, $o, false];
+            }
+            yield "{$name} with the option on" => ['J x@a.co', $o->withAllowNameWithoutAngleAddr(true), false];
+        }
+        foreach (['rfc2822' => ParseOptions::rfc2822(), 'legacy' => new ParseOptions()] as $name => $o) {
+            yield "{$name} accepts a bare name" => ['J x@a.co', $o, false];
+            yield "{$name} with the option off" => ['J x@a.co', $o->withAllowNameWithoutAngleAddr(false), true];
+        }
+    }
+
+    /**
+     * @dataProvider nameWithoutAngleAddrProvider
+     */
+    public function testNameWithoutAngleAddr(string $input, ParseOptions $options, bool $rejected): void
+    {
+        $r = (new Parse(null, $options))->parseSingle($input);
+        $this->assertSame($rejected, $r->invalid, $input);
+        $this->assertSame($rejected ? ParseErrorCode::NameWithoutAngleAddr() : null, $r->invalidReasonCode, $input);
+    }
+
+    /**
+     * RFC 5322 §3.2.4: quoted-string = [CFWS] DQUOTE … DQUOTE [CFWS].
+     */
+    public function testWhitespaceBetweenQuotedLocalPartAndAt(): void
+    {
+        foreach ([ParseOptions::rfc5321(), ParseOptions::rfc6531(), ParseOptions::rfc5322(), ParseOptions::rfc2822(), new ParseOptions()] as $o) {
+            foreach (['"x y" @a.co', '"x y"  @a.co', '"x y" (c) @a.co'] as $in) {
+                $r = (new Parse(null, $o))->parseSingle($in);
+                $this->assertFalse($r->invalid, $in);
+                $this->assertSame('"x y"@a.co', $r->simpleAddress, $in);
+                $this->assertSame('', $r->name, $in);
+            }
+        }
+        $r = (new Parse(null, ParseOptions::rfc2822()))->parseSingle('J "x" @a.co');
+        $this->assertSame('J', $r->name);
+        $this->assertSame('"x"@a.co', $r->simpleAddress);
+    }
+
+    public function testNameWithoutAngleAddrIsTrackedPerAddress(): void
+    {
+        $r = (new Parse(null, ParseOptions::rfc5322()))->parseMultiple('J <a@b.co>, K c@d.co, e@f.co');
+        $this->assertSame([false, true, false], array_map(static function ($a) {
+            return $a->invalid;
+        }, $r->emailAddresses));
     }
 }

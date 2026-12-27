@@ -195,6 +195,12 @@ final class ParseErrorCode implements \JsonSerializable
         return self::instance('ObsLocalPartNotAllowed', 'obs_local_part_not_allowed');
     }
 
+    /** Display name with no angle-addr (RFC 5322 §3.4) when `allowNameWithoutAngleAddr = false`. */
+    public static function NameWithoutAngleAddr(): self
+    {
+        return self::instance('NameWithoutAngleAddr', 'name_without_angle_addr');
+    }
+
     public static function EmptyQuotedLocalPart(): self
     {
         return self::instance('EmptyQuotedLocalPart', 'empty_quoted_local_part');
@@ -356,6 +362,7 @@ final class ParseErrorCode implements \JsonSerializable
             self::LocalPartTooLong(),
             self::QuotedStringNotAllowed(),
             self::ObsLocalPartNotAllowed(),
+            self::NameWithoutAngleAddr(),
             self::EmptyQuotedLocalPart(),
             self::TrailingBackslashInQuotedString(),
             self::InvalidEscapedCharInQuotedString(),
@@ -393,6 +400,7 @@ final class ParseErrorCode implements \JsonSerializable
             case 'utf8_not_allowed_in_domain':
             case 'quoted_string_not_allowed':
             case 'obs_local_part_not_allowed':
+            case 'name_without_angle_addr':
             case 'domain_literal_not_allowed':
             case 'c0_control_in_local_part':
             case 'c1_control_in_local_part':

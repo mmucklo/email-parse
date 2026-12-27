@@ -98,6 +98,12 @@ class ParseOptions
      * @var bool
      * @readonly
      */
+    public $allowNameWithoutAngleAddr;
+
+    /**
+     * @var bool
+     * @readonly
+     */
     public $strictIdna;
 
     /**
@@ -190,6 +196,7 @@ class ParseOptions
      * @param bool              $strictIdna                Apply full IDNA2008 conformance on U-label domains (CONTEXTJ/O, Bidi rule, STD3, nontransitional mapping).
      * @param bool              $allowObsRoute             Accept RFC 5322 §4.4 obs-route source-route prefix inside angle-addr (e.g. `<@host1,@host2:user@host3>`); the route is captured and the real addr-spec is used ("accept and discard" per spec).
      * @param ?\Closure         $localPartNormalizer       Optional callback `fn(string $localPart, string $domain): string` invoked after local-part validation succeeds. The returned string replaces `local_part_parsed` in the output (and is re-quoted if needed). Typical uses: Gmail dot-insensitivity, `+tag` plus-addressing.
+     * @param bool              $allowNameWithoutAngleAddr Accept a display name with no angle-addr (`John j@x.com`). RFC 5322 §3.4 name-addr requires `<…>`.
      */
     public function __construct(
         array $bannedChars = [],
@@ -218,7 +225,8 @@ class ParseOptions
         bool $strictMultiWhitespace = false,
         bool $rejectTrailingDot = false,
         bool $detectConfusableDomain = false,
-        ?\Closure $localPartNormalizer = null
+        ?\Closure $localPartNormalizer = null,
+        bool $allowNameWithoutAngleAddr = true
     ) {
         $this->allowUtf8LocalPart = $allowUtf8LocalPart;
         $this->allowObsLocalPart = $allowObsLocalPart;
@@ -242,6 +250,7 @@ class ParseOptions
         $this->rejectTrailingDot = $rejectTrailingDot;
         $this->detectConfusableDomain = $detectConfusableDomain;
         $this->localPartNormalizer = $localPartNormalizer;
+        $this->allowNameWithoutAngleAddr = $allowNameWithoutAngleAddr;
         foreach ($bannedChars as $char) {
             $this->bannedChars[$char] = true;
         }
@@ -272,7 +281,7 @@ class ParseOptions
     public static function rfc5321(): self
     {
         return new self([], [','], true, null, [' ', '	', '', '
-'], false, false, true, true, true, false, true, true, true, true, false, false, true, false, false, false, false, false, false, true);
+'], false, false, true, true, true, false, true, true, true, true, false, false, true, false, false, false, false, false, false, true, false, null, false);
     }
 
     /**
@@ -285,7 +294,7 @@ class ParseOptions
     public static function rfc6531(): self
     {
         return new self([], [','], true, null, [' ', '	', '', '
-'], true, false, true, true, true, true, true, true, true, true, true, true, true, true, false, true, false, false, false, true);
+'], true, false, true, true, true, true, true, true, true, true, true, true, true, true, false, true, false, false, false, true, false, null, false);
     }
 
     /**
@@ -301,7 +310,7 @@ class ParseOptions
     public static function rfc5322(): self
     {
         return new self([], [','], true, null, [' ', '	', '', '
-'], false, false, true, false, false, false, true, false, true, true, false, false, true, false, false, false, true, false, false, true);
+'], false, false, true, false, false, false, true, false, true, true, false, false, true, false, false, false, true, false, false, true, false, null, false);
     }
 
     /**
@@ -533,6 +542,14 @@ class ParseOptions
     }
 
     /**
+     * @param bool $value
+     */
+    public function withAllowNameWithoutAngleAddr($value): self
+    {
+        return $this->cloneWith(['allowNameWithoutAngleAddr' => $value]);
+    }
+
+    /**
      * Supply a local-part normalizer callback, or `null` to clear any current one.
      *
      * The callback is invoked after local-part validation succeeds with
@@ -597,7 +614,8 @@ class ParseOptions
             $get('detectConfusableDomain', $this->detectConfusableDomain),
             array_key_exists('localPartNormalizer', $overrides)
                 ? $overrides['localPartNormalizer']
-                : $this->localPartNormalizer
+                : $this->localPartNormalizer,
+            $get('allowNameWithoutAngleAddr', $this->allowNameWithoutAngleAddr)
         );
     }
 
