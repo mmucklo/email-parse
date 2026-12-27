@@ -163,6 +163,16 @@ final class ParseContext
     /** True once `<` opened an angle-addr; unlike in_angle_addr, `>` keeps it. */
     public bool $had_angle_addr = false;
 
+    /**
+     * True while the last local-part token is a '.', across CFWS (`"a". @b`).
+     */
+    public bool $local_after_dot = false;
+
+    /**
+     * True just after a comment that followed a domain atom (`a@b(c)`).
+     */
+    public bool $comment_after_domain_atext = false;
+
     /** True when an empty quoted-string (`""`) was read as a display-name word. */
     public bool $name_empty_quoted = false;
 
@@ -230,6 +240,8 @@ final class ParseContext
         $this->comments = [];
         $this->in_angle_addr = false;
         $this->had_angle_addr = false;
+        $this->local_after_dot = false;
+        $this->comment_after_domain_atext = false;
         $this->name_empty_quoted = false;
         $this->obs_route = '';
     }

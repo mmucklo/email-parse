@@ -2,14 +2,14 @@
 
 Machine-checked models of the parser and its surroundings, and the exhaustive
 bounded check run against the parser itself. None of them is part of the
-package; only the drift test for `lean/ParserModel.lean` runs in CI.
+package; only the drift tests for `lean/ParserModel.lean` and `z3/` run in CI.
 
 What is proven about the parser itself is narrow: `lean/ParserModel.lean`
 covers `parseSingle()` under `rfc5321()` for one ASCII address with no CFWS and
 no angle-addr. On that scope it proves soundness for every input (whatever is
 accepted is an RFC 5321 Mailbox) and the exact verdict for three address
-shapes (below). Not covered: comments and folding whitespace, display names and
-`<...>`, groups, batches (`parseMultiple()`, `parseStream()`), the other
+shapes (below). `z3/` covers display names, `<...>`, whitespace and comments
+under `rfc5322()`, on tokens rather than bytes. Not covered: groups, batches (`parseMultiple()`, `parseStream()`), the other
 presets, and UTF-8. `bounded/` checks every input up to a fixed length, which
 is testing, not proof.
 
@@ -96,6 +96,41 @@ where that prefix is literally `local-part "@" domain`.
 cd lean && lean ParserModel.lean                          # check the proofs
 cd lean && lean --run ParserModel.lean ParserModel.golden # regenerate the golden file
 ```
+
+## `z3/`: names, angle-addr and CFWS under `rfc5322()` (Z3)
+
+`model.py` transcribes the state machine over ten tokens: atext, `.`, `@`, `<`,
+`>`, space, and a whole quoted-string, empty quoted-string, comment or domain
+literal. `grammar.py` holds RFC 5322 §3.4 `mailbox` twice: `must` without the
+obsolete forms, `may` with §4.4 obs-local-part and obs-domain. Two properties:
+
+- `sound`: whatever is accepted is in `may`. Text after whitespace that follows
+  the address is ignored, as `parseSingle()` does.
+- `complete`: everything in `must` is accepted.
+
+Both hold for inputs of any length: the model has finitely many states, and
+`check.py search` visits every one reachable (28,256 model and grammar pairs).
+They are statements about the verdict, not about which text ends up in which
+field. Abstracted: the content of quoted-strings, comments and literals, domain
+label rules, length limits, and `.` in a display name, which the parser rejects
+by design.
+
+Before the fixes in 3.10, `check.py bugs` listed inputs such as
+`a@goo(c)gle.com` (accepted as `a@google.com`), and `prove` still failed once
+everything up to six tokens was clean, which led to `<"" a@b>` and `<a (c)@b>`.
+
+```bash
+cd z3 && python3 check.py search        # both properties, about 2 minutes, no Z3
+cd z3 && python3 check.py bugs 6        # list counterexamples (pip install z3-solver)
+cd z3 && python3 check.py golden        # regenerate mailbox.golden
+```
+
+Drift check. `tests/Z3ModelDriftTest.php` replays the model's verdicts for all
+111,110 inputs of up to five tokens. Checked once: every input of six tokens,
+and one input for every reachable state and next token (190,480), agree.
+
+Alloy, Dafny and Rocq were tried on quoted-pair and nested-comment lexing. They
+found no fault there, so they are not kept.
 
 ## `lean/Canonical.lean`: `canonical()` local-part quoting (Lean 4)
 

@@ -28,3 +28,4 @@ infection-summary.log
 fuzz/corpus/
 crash-*.txt
 minimized-*.txt
+__pycache__/

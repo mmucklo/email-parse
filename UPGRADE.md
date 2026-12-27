@@ -11,6 +11,7 @@ v3.10 fixes parser bugs and turns on runtime deprecation notices ahead of 4.0. P
 - **A `>` with no `<` is rejected on every preset** (`a@example.com>` is `UnmatchedClosingAngle`).
 - **`rfc5321()` and `rfc6531()` reject a quoted word mixed with other words** (`"a".b@example.com` is `ObsLocalPartNotAllowed`). Quote the whole local part (`"a.b"@example.com`), or use `->withAllowObsLocalPart(true)` to accept it.
 - **`rfc5321()`, `rfc5322()` and `rfc6531()` reject a display name without angle brackets** (`John j@example.com` is `NameWithoutAngleAddr`). Write `John <j@example.com>`, or use `->withAllowNameWithoutAngleAddr(true)`. `new ParseOptions()` and `rfc2822()` are unchanged.
+- **A comment inside a domain label is rejected** (`user@goo(x)gle.com` is `AtextAfterComment`; it was read as `user@google.com`). Comments next to a dot, before or after the domain still parse, and `a@ (c)b.co` and `<a (c)@b.co>` now do too.
 - **Malformed inputs that were accepted are now rejected:** an unterminated angle-addr (`<a@example.com`), an atom directly before a quoted word in a local part (`a"b"@example.com`, which parsed as `ab@example.com`), and a leading or trailing dot next to a quoted word (`."x"@…`, `"x".@…` in the dot-atom presets).
 - **Outputs that were wrong are now correct:** `0@example.com` and other `"0"` components parse; `canonical()` no longer changes the mailbox for quoted-pairs; `Name <a."b c"@example.com>` keeps the `a.` word; `J"oe" <a@b.com>` yields the display name `Joe`.
 
