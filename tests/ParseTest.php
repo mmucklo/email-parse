@@ -661,7 +661,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
      */
     public function testVariableWidthEncodingIsHonoredByTokenizer(): void
     {
-        $input = mb_convert_encoding('日本 <j@example.com>', 'SJIS', 'UTF-8');
+        $input = (string) mb_convert_encoding('日本 <j@example.com>', 'SJIS', 'UTF-8');
         $result = Parse::getInstance()->parseSingle($input, 'SJIS');
 
         $this->assertFalse($result->invalid);
@@ -740,7 +740,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
      */
     public function testMismatchedEncodingDomainFailsGracefully(): void
     {
-        $input = mb_convert_encoding('user@日本.com', 'SJIS', 'UTF-8');
+        $input = (string) mb_convert_encoding('user@日本.com', 'SJIS', 'UTF-8');
         $result = Parse::getInstance()->parseSingle($input, 'SJIS');
         $this->assertTrue($result->invalid);
         $this->assertNotNull($result->invalidReasonCode);
