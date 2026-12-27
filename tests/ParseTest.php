@@ -2204,4 +2204,18 @@ class ParseTest extends \PHPUnit\Framework\TestCase
             $this->assertFalse($parser->parseMultiple($in)->success, $in);
         }
     }
+
+    /**
+     * RFC 5322 §4.4 obs-route = obs-domain-list ":".
+     */
+    public function testObsRouteMustBeADomainList(): void
+    {
+        $parser = new Parse(null, ParseOptions::rfc5322());
+        foreach (['<@h:a@b.co>', '<@h.co,@i.co:a@b.co>', '<@h.co, @i.co:a@b.co>', '<@h,,@i:a@b.co>', '<@h (c):a@b.co>', '<@[1.1.1.1]:a@b.co>'] as $in) {
+            $this->assertSame('a@b.co', $parser->parseSingle($in)->simpleAddress, $in);
+        }
+        foreach (['<@:a@b.co>', '<@"junk (:a@b.co>', '<@h i:a@b.co>', '<@h,i:a@b.co>', '<@h.:a@b.co>', '<@h@i:a@b.co>'] as $in) {
+            $this->assertSame(ParseErrorCode::DomainInvalid(), $parser->parseSingle($in)->invalidReasonCode, $in);
+        }
+    }
 }

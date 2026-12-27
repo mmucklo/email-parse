@@ -24,6 +24,12 @@ class Parse
     private const STATE_END_ADDRESS = 10;
     private const STATE_START = 11;
 
+    /**
+     * RFC 5322 §4.4 obs-domain-list: "@" domain *("," [CFWS] ["@" domain]). A
+     * domain is a dot-atom or literal; comments are matched without nesting.
+     */
+    private const OBS_DOMAIN_LIST = '/\A@(?<d>(?<w>(?:[ \t\r\n]|\([^()\\\\]*\))*+)(?:(?<a>[^\s@,:;<>()\[\]\\\\".]++)(?:\.(?&a))*+|\[[^\[\]\\\\]*\])(?&w))(?:,(?&w)(?:@(?&d))?)*+\z/';
+
     /** The full set of whitespace characters, as a lookup map (RFC 5234 WSP + CR/LF). */
     private const WHITESPACE = [' ' => true, "\t" => true, "\r" => true, "\n" => true];
 
@@ -1208,6 +1214,11 @@ class Parse
         if (':' == $curChar) {
             $ctx->state = self::STATE_ADDRESS;
             $ctx->subState = self::STATE_LOCAL_PART;
+            if (!preg_match(self::OBS_DOMAIN_LIST, $ctx->obs_route)) {
+                $ctx->invalid = true;
+                $ctx->invalid_reason = "Invalid source route: '{$ctx->obs_route}'";
+                $ctx->invalid_reason_code = Err::DomainInvalid();
+            }
         } elseif ('>' == $curChar) {
             // `<@host>` without a colon — incomplete obs-route.
             $ctx->invalid = true;
