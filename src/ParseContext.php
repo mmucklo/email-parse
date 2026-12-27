@@ -160,6 +160,12 @@ final class ParseContext
      */
     public bool $in_angle_addr = false;
 
+    /** True once `<` opened an angle-addr; unlike in_angle_addr, `>` keeps it. */
+    public bool $had_angle_addr = false;
+
+    /** True when an empty quoted-string (`""`) was read as a display-name word. */
+    public bool $name_empty_quoted = false;
+
     /**
      * Accumulates the obs-route prefix (everything between `<` and the
      * terminating `:`) when ParseOptions::$allowObsRoute is true.
@@ -223,6 +229,8 @@ final class ParseContext
         $this->local_atom_split_by_comment = false;
         $this->comments = [];
         $this->in_angle_addr = false;
+        $this->had_angle_addr = false;
+        $this->name_empty_quoted = false;
         $this->obs_route = '';
     }
 }

@@ -212,6 +212,9 @@ enum ParseErrorCode: string
     /** Unquoted display name contains characters outside atext + WSP (RFC 5322 §3.2.5 phrase). */
     case InvalidDisplayNamePhrase = 'invalid_display_name_phrase';
 
+    /** Display name with no angle-addr (RFC 5322 §3.4) when `allowNameWithoutAngleAddr = false`. */
+    case NameWithoutAngleAddr = 'name_without_angle_addr';
+
     /**
      * Classify this error by severity.
      *
@@ -219,7 +222,7 @@ enum ParseErrorCode: string
      * RFC 5322 / 5321 syntax rule — the address is not valid in any interpretation.
      *
      * Warning: the address is well-formed but was rejected by a configured
-     * validation rule (UTF-8 gating, quoted-string and domain-literal gating, FQDN requirement, IP range check, length
+     * validation rule (UTF-8 gating, quoted-string and domain-literal gating, bare display names, FQDN requirement, IP range check, length
      * limits, C0/C1 control policy, empty-quoted rejection, punycode conversion).
      * Callers may choose to accept Warning-level failures depending on context.
      */
@@ -230,6 +233,7 @@ enum ParseErrorCode: string
             self::Utf8NotAllowedInDomain,
             self::QuotedStringNotAllowed,
             self::ObsLocalPartNotAllowed,
+            self::NameWithoutAngleAddr,
             self::DomainLiteralNotAllowed,
             self::C0ControlInLocalPart,
             self::C1ControlInLocalPart,

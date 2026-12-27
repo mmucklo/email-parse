@@ -650,6 +650,7 @@ class Parse
                 $ctx->subState = self::STATE_LOCAL_PART;
                 $ctx->special_char_in_substate = null;
                 $ctx->in_angle_addr = true;
+                $ctx->had_angle_addr = true;
                 // Any quote before `<` was the display name, not the local part;
                 // clear the quoted flag the closing-quote handler set so the real
                 // local-part inside the angle-addr starts unquoted. Likewise any
@@ -867,10 +868,11 @@ class Parse
             } elseif (
                 self::STATE_START === $ctx->subState
                 && '@' === $lookAheadChar
-                && $ctx->address_temp !== ''
+                && ($ctx->address_temp !== '' || $ctx->local_part_quoted)
             ) {
                 // Top-level addr-spec with no angle-addr: "local @domain".
-                // The accumulated address_temp IS the local-part; absorb the
+                // The accumulated address_temp (or the quoted-string just
+                // closed, `"a" @domain`) IS the local-part; absorb the
                 // whitespace as trailing CFWS before the `@`.
                 $cfwsAbsorbed = true;
             }
@@ -932,7 +934,11 @@ class Parse
                 $ctx->invalid_reason = 'Email address contains whitespace';
                 $ctx->invalid_reason_code = Err::WhitespaceInAddress;
             } else {
-                // Display-name phrase: absorb into name_parsed.
+                // Display-name phrase: absorb into name_parsed. `""` leaves no
+                // text behind, so record it.
+                if ($ctx->local_part_quoted && $ctx->quote_temp === '' && $ctx->address_temp === '') {
+                    $ctx->name_empty_quoted = true;
+                }
                 $this->handleQuote($ctx);
                 $ctx->name_parsed .= $curChar;
             }
@@ -1450,6 +1456,18 @@ class Parse
             $ctx->invalid = true;
             $ctx->invalid_reason = "No closing angle bracket: '>'";
             $ctx->invalid_reason_code = Err::IncompleteAddress;
+        }
+
+        // RFC 5322 §3.4 mailbox = name-addr / addr-spec: a display name needs an
+        // angle-addr.
+        if (!$ctx->invalid
+            && !$this->options->allowNameWithoutAngleAddr
+            && !$ctx->had_angle_addr
+            && ($ctx->name_parsed !== '' || $ctx->name_empty_quoted)
+        ) {
+            $ctx->invalid = true;
+            $ctx->invalid_reason = "Display name '{$ctx->name_parsed}' must be followed by an address in angle brackets";
+            $ctx->invalid_reason_code = Err::NameWithoutAngleAddr;
         }
 
         // Unified local-part validation. Dispatched through validateLocalPart(),
