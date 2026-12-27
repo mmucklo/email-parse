@@ -29,3 +29,4 @@ fuzz/corpus/
 crash-*.txt
 minimized-*.txt
 __pycache__/
+formal/klee/dfa.h

@@ -129,8 +129,31 @@ Drift check. `tests/Z3ModelDriftTest.php` replays the model's verdicts for all
 111,110 inputs of up to five tokens. Checked once: every input of six tokens,
 and one input for every reachable state and next token (190,480), agree.
 
-Alloy, Dafny and Rocq were tried on quoted-pair and nested-comment lexing. They
-found no fault there, so they are not kept.
+Alloy, Dafny and Rocq were tried on quoted-pair and nested-comment lexing, and
+Bitwuzla on the `bugs` queries. None found a fault the others had not, so they
+are not kept.
+
+## `klee/`: every short input, byte by byte (KLEE)
+
+`port.c` is a C port of `parseSingle()` under `rfc5322()`, down to the text of
+`simpleAddress`, next to a reference that lexes the input forward by RFC 5322
+§3.2 and applies the grammars of `z3/`. KLEE runs both on input whose bytes are
+all unknown and reports any input where the parser accepts something outside the
+grammar, rejects a valid mailbox, returns a different address, or accepts a
+source route that is not a §4.4 obs-domain-list.
+
+It found that a backslash let a control character into a comment. With that
+fixed it reports nothing for any ASCII input of up to seven bytes, NUL and `[`
+excluded. That is exhaustive testing of the port, not a proof for longer input.
+
+There is no drift test in CI: after changing the parser, update the port and run
+`compare`, which checks its verdict and address against the PHP parser on about
+560,000 inputs.
+
+```bash
+klee/run.sh compare        # port against parser, needs gcc and php
+klee/run.sh klee 6         # about 4 minutes; 7 bytes takes about 20
+```
 
 ## `lean/Canonical.lean`: `canonical()` local-part quoting (Lean 4)
 

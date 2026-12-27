@@ -2296,4 +2296,22 @@ class ParseTest extends \PHPUnit\Framework\TestCase
             $this->assertSame(ParseErrorCode::DomainInvalid, $parser->parseSingle($in)->invalidReasonCode, $in);
         }
     }
+
+    /**
+     * RFC 5321 §4.1.2 / RFC 5322 §3.2.1: a backslash does not make a control legal in a comment.
+     */
+    public function testEscapedControlInCommentIsRejected(): void
+    {
+        foreach ([ParseOptions::rfc5321(), ParseOptions::rfc6531(), ParseOptions::rfc5322()] as $o) {
+            foreach (["(\\\x01)a@b.co", "a@b.co(\\\n)", "(\\\x7f)a@b.co", "(x(\\\r))a@b.co"] as $in) {
+                $this->assertSame(ParseErrorCode::ControlCharInComment, (new Parse(null, $o))->parseSingle($in)->invalidReasonCode, (string) json_encode($in));
+            }
+            foreach (["(\\\t)a@b.co" => "\t", '(\))a@b.co' => ')', '(\\\\)a@b.co' => '\\'] as $in => $comment) {
+                $this->assertSame([$comment], (new Parse(null, $o))->parseSingle($in)->comments, $in);
+            }
+        }
+        $c1 = "(\\\u{85})a@b.co";
+        $this->assertSame(ParseErrorCode::ControlCharInComment, (new Parse(null, ParseOptions::rfc6531()))->parseSingle($c1)->invalidReasonCode);
+        $this->assertFalse((new Parse(null, ParseOptions::rfc2822()))->parseSingle("(\\\x01)a@b.co")->invalid);
+    }
 }

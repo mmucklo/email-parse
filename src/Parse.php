@@ -1246,7 +1246,20 @@ class Parse
     private function handleStateComment(ParseContext $ctx, string $curChar): void
     {
         $ctx->original_address .= $curChar;
-        if ($ctx->comment_escaped) {
+        if ($this->options->rejectC0Controls && 1 === strlen($curChar) && "\t" !== $curChar && (ord($curChar) < 32 || "\x7f" === $curChar)) {
+            // ctext (RFC 5322 §3.2.3) excludes C0 controls; a bare CR or LF
+            // inside a comment is not part of valid folding. Checked before the
+            // quoted-pair target: a backslash does not make a control legal.
+            $ctx->invalid = true;
+            $ctx->invalid_reason = 'Control character in comment';
+            $ctx->invalid_reason_code = Err::ControlCharInComment;
+        } elseif ($this->options->rejectC1Controls && preg_match('/[\x{0080}-\x{009F}]/u', $curChar)) {
+            // RFC 6532 §3.1: C1 controls (2-byte UTF-8) are prohibited in
+            // internationalized content, comments included.
+            $ctx->invalid = true;
+            $ctx->invalid_reason = 'Control character in comment';
+            $ctx->invalid_reason_code = Err::ControlCharInComment;
+        } elseif ($ctx->comment_escaped) {
             // Target of a quoted-pair — literal, never structural.
             $ctx->comment_escaped = false;
             $ctx->comment_temp .= $curChar;
@@ -1284,18 +1297,6 @@ class Parse
                 // Nested comment opening parenthesis
                 $ctx->comment_temp .= $curChar;
             }
-        } elseif ($this->options->rejectC0Controls && 1 === strlen($curChar) && "\t" !== $curChar && (ord($curChar) < 32 || "\x7f" === $curChar)) {
-            // ctext (RFC 5322 §3.2.3) excludes C0 controls; a bare CR or LF
-            // inside a comment is not part of valid folding.
-            $ctx->invalid = true;
-            $ctx->invalid_reason = 'Control character in comment';
-            $ctx->invalid_reason_code = Err::ControlCharInComment;
-        } elseif ($this->options->rejectC1Controls && preg_match('/[\x{0080}-\x{009F}]/u', $curChar)) {
-            // RFC 6532 §3.1: C1 controls (2-byte UTF-8) are prohibited in
-            // internationalized content, comments included.
-            $ctx->invalid = true;
-            $ctx->invalid_reason = 'Control character in comment';
-            $ctx->invalid_reason_code = Err::ControlCharInComment;
         } else {
             // Regular comment character
             $ctx->comment_temp .= $curChar;
