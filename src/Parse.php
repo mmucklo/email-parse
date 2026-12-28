@@ -447,7 +447,7 @@ class Parse
             // Inside an atom, take the rest of its atext at once. The first character
             // went through handleStateAddress(), so no flag is pending; a separator or
             // banned character still does.
-            if ((self::STATE_ADDRESS === $ctx->state || self::STATE_SKIP_AHEAD === $ctx->state)
+            if (self::STATE_ADDRESS === $ctx->state
                 && isset(self::ATEXT[$curChar], self::ATEXT[$prevChar])
                 && !isset($ctx->separators[$curChar]) && !isset($ctx->bannedChars[$curChar])) {
                 $run = $curChar;
@@ -457,9 +457,6 @@ class Parse
                     $run .= $curChar;
                 }
                 $ctx->original_address .= $run;
-                if (self::STATE_SKIP_AHEAD === $ctx->state) {
-                    continue;
-                }
                 if (self::STATE_LOCAL_PART === $ctx->subState) {
                     $ctx->local_part_parsed .= $run;
                 } elseif (self::STATE_DOMAIN === $ctx->subState) {
@@ -483,7 +480,8 @@ class Parse
             }
             switch ($ctx->state) {
                 case self::STATE_SKIP_AHEAD:
-                    $this->handleStateSkipAhead($ctx, $curChar);
+                    $i = $this->handleStateSkipAhead($ctx, $i);
+                    $curChar = $chars[$i];
 
                     break;
                     /* @noinspection PhpMissingBreakStatementInspection — STATE_TRIM falls through to STATE_ADDRESS */
@@ -505,7 +503,8 @@ class Parse
 
                     break;
                 case self::STATE_QUOTE:
-                    $this->handleStateQuote($ctx, $curChar, $i);
+                    $i = $this->handleStateQuote($ctx, $curChar, $i);
+                    $curChar = $chars[$i];
 
                     break;
                 case self::STATE_COMMENT:
@@ -646,35 +645,46 @@ class Parse
      * STATE_SKIP_AHEAD: a bad address was seen; discard characters until the next
      * separator, then let the main loop transition to STATE_END_ADDRESS. A
      * separator inside a quoted-string or comment is content (RFC 5322 §3.2.2, §3.2.4).
+     * Consumes the whole stretch in one call.
+     *
+     * @return int Index of the last character consumed
      */
-    private function handleStateSkipAhead(ParseContext $ctx, string $curChar): void
+    private function handleStateSkipAhead(ParseContext $ctx, int $i): int
     {
-        if ($ctx->skip_escaped) {
-            $ctx->skip_escaped = false;
-        } elseif ($ctx->skip_quote || $ctx->skip_comment_level > 0) {
-            if ('\\' === $curChar) {
-                $ctx->skip_escaped = true;
-            } elseif ($ctx->skip_quote) {
-                $ctx->skip_quote = '"' !== $curChar;
-            } elseif ('(' === $curChar) {
-                ++$ctx->skip_comment_level;
-            } elseif (')' === $curChar) {
-                --$ctx->skip_comment_level;
-            }
-        } elseif ('"' === $curChar && !$ctx->skip_literal) {
-            $ctx->skip_quote = true;
-        } elseif ('(' === $curChar && !$ctx->skip_literal) {
-            $ctx->skip_comment_level = 1;
-        } elseif ('[' === $curChar || ']' === $curChar) {
-            // `"` and `(` are plain dtext in a domain literal (RFC 5322 §3.4.1).
-            $ctx->skip_literal = '[' === $curChar;
-        } elseif ($ctx->multiple && (isset($ctx->separators[$curChar])
-            || ($ctx->useWhitespaceAsSeparator && isset($ctx->allowedWhitespace[$curChar])))) {
-            $ctx->state = self::STATE_END_ADDRESS;
+        $start = $i;
+        $end = $ctx->len;
+        for (; $i < $ctx->len; ++$i) {
+            $curChar = $ctx->chars[$i];
+            if ($ctx->skip_escaped) {
+                $ctx->skip_escaped = false;
+            } elseif ($ctx->skip_quote || $ctx->skip_comment_level > 0) {
+                if ('\\' === $curChar) {
+                    $ctx->skip_escaped = true;
+                } elseif ($ctx->skip_quote) {
+                    $ctx->skip_quote = '"' !== $curChar;
+                } elseif ('(' === $curChar) {
+                    ++$ctx->skip_comment_level;
+                } elseif (')' === $curChar) {
+                    --$ctx->skip_comment_level;
+                }
+            } elseif ('"' === $curChar && !$ctx->skip_literal) {
+                $ctx->skip_quote = true;
+            } elseif ('(' === $curChar && !$ctx->skip_literal) {
+                $ctx->skip_comment_level = 1;
+            } elseif ('[' === $curChar || ']' === $curChar) {
+                // `"` and `(` are plain dtext in a domain literal (RFC 5322 §3.4.1).
+                $ctx->skip_literal = '[' === $curChar;
+            } elseif ($ctx->multiple && (isset($ctx->separators[$curChar])
+                || ($ctx->useWhitespaceAsSeparator && isset($ctx->allowedWhitespace[$curChar])))) {
+                $ctx->state = self::STATE_END_ADDRESS;
+                $end = $i;
 
-            return;
+                break;
+            }
         }
-        $ctx->original_address .= $curChar;
+        $ctx->original_address .= implode('', array_slice($ctx->chars, $start, $end - $start));
+
+        return min($i, $ctx->len - 1);
     }
 
     /**
@@ -1406,8 +1416,10 @@ class Parse
      * STATE_QUOTE: accumulate a quoted-string, honouring backslash escapes and
      * rejecting bare C0 controls, until the real closing quote returns to
      * STATE_ADDRESS.
+     *
+     * @return int Index of the last character consumed
      */
-    private function handleStateQuote(ParseContext $ctx, string $curChar, int $i): void
+    private function handleStateQuote(ParseContext $ctx, string $curChar, int $i): int
     {
         $ctx->original_address .= $curChar;
         $escaped = $ctx->quote_escaped;
@@ -1418,6 +1430,21 @@ class Parse
             $ctx->state = self::STATE_ADDRESS;
             $ctx->local_part_quoted = true;
             $ctx->after_closing_quote = true;
+            // Quoted words back to back (`"a""b"`) before '<': reopen at once, so a
+            // long run of quotes costs one step. '@' settles whether it is an error.
+            while (self::STATE_START === $ctx->subState && '"' === ($ctx->chars[$i + 1] ?? '') && !isset($ctx->separators['"'])) {
+                $ctx->original_address .= '"';
+                $ctx->atext_after_quote = true;
+                ++$i;
+                if ('"' !== ($ctx->chars[$i + 1] ?? '')) {
+                    $ctx->state = self::STATE_QUOTE;
+                    $ctx->after_closing_quote = false;
+
+                    break;
+                }
+                $ctx->original_address .= '"';
+                ++$i;
+            }
         } elseif (!$escaped && ("\r" === $curChar || "\n" === $curChar) && $this->isFold($ctx, $i)) {
             // Folding is not content (RFC 5322 §2.2.3, §3.2.4).
         } elseif ($ctx->options->rejectC0Controls && 1 === strlen($curChar) && "\t" !== $curChar && (ord($curChar) < 32 || "\x7f" === $curChar)) {
@@ -1429,6 +1456,8 @@ class Parse
         } else {
             $ctx->quote_temp .= $curChar;
         }
+
+        return $i;
     }
 
     /**
