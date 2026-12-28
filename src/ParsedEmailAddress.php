@@ -218,9 +218,10 @@ final class ParsedEmailAddress
      */
     public function toJson($flags = 0): string
     {
-        $encoded = json_encode($this->toArray(), $flags | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        // PHP 7.1 has no JSON_INVALID_UTF8_SUBSTITUTE; there a malformed string becomes null.
+        $malformed = defined('JSON_INVALID_UTF8_SUBSTITUTE') ? (int) constant('JSON_INVALID_UTF8_SUBSTITUTE') : JSON_PARTIAL_OUTPUT_ON_ERROR;
 
-        return $encoded === false ? '{}' : $encoded;
+        return (string) json_encode($this->toArray(), $flags | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | $malformed);
     }
     /**
      * Canonical RFC 5322 display form for the address.
@@ -257,6 +258,10 @@ final class ParsedEmailAddress
             $local = $localValue;
         } else {
             $local = '"' . addcslashes($localValue, '"\\') . '"';
+            // Quotes must not push an obs-local-part (`a.`) past RFC 5321 §4.5.3.1.1.
+            if (strlen($local) > 64 && ($this->localPart[0] ?? '') !== '"') {
+                $local = $this->localPart;
+            }
         }
 
         $addrSpec = $local . '@' . $this->domainPart;
@@ -320,11 +325,14 @@ final class ParsedEmailAddress
      */
     private static function isAtextDotAtom(string $s): bool
     {
-        // RFC 6532 §3.2: atext includes UTF8-non-ascii. Matched bytewise (no /u) so
-        // input the parser accepted unquoted is never quoted, which would add two
-        // octets and can push a 64-octet local part past RFC 5321 §4.5.3.1.1.
+        // RFC 6532 §3.2: atext includes UTF8-non-ascii, as far as the parser accepts
+        // it unquoted.
+        if (preg_match('/[^\x00-\x7F]/', $s) && preg_match(ParseContext::UTF8_NOT_ATEXT, $s) !== 0) {
+            return false;
+        }
+
         return (bool) preg_match(
-            "/^[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~\\x80-\\xFF]+(?:\\.[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~\\x80-\\xFF]+)*\$/",
+            "/^[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~\\x80-\\xFF]+(?:\\.[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~\\x80-\\xFF]+)*\$/D",
             $s
         );
     }
@@ -336,7 +344,7 @@ final class ParsedEmailAddress
     private static function isPhraseAtoms(string $s): bool
     {
         return (bool) preg_match(
-            "/^[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~]+(?:[ \\t]+[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~]+)*\$/",
+            "/^[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~]+(?:[ \\t]+[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~]+)*\$/D",
             $s
         );
     }

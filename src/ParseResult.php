@@ -84,8 +84,9 @@ final class ParseResult
      */
     public function toJson(int $flags = 0): string
     {
-        $encoded = json_encode($this->toArray(), $flags | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        // PHP 7.1 has no JSON_INVALID_UTF8_SUBSTITUTE; there a malformed string becomes null.
+        $malformed = defined('JSON_INVALID_UTF8_SUBSTITUTE') ? (int) constant('JSON_INVALID_UTF8_SUBSTITUTE') : JSON_PARTIAL_OUTPUT_ON_ERROR;
 
-        return $encoded === false ? '{}' : $encoded;
+        return (string) json_encode($this->toArray(), $flags | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | $malformed);
     }
 }

@@ -49,7 +49,8 @@ hub the parser makes bounded *excursions* into quoted strings, nested comments,
 address literals, and obsolete source routes; each returns to `ADDRESS`. A
 separator or end-of-input drops to `END_ADDRESS`, which commits the address and
 loops back to `TRIM`. Malformed input diverts to `SKIP_AHEAD`, which
-resynchronizes at the next separator.
+resynchronizes at the next separator outside quoted strings and comments; a
+misplaced separator ends the bad address itself. `TRIM` skips empty list elements.
 
 ```mermaid
 stateDiagram-v2
@@ -78,7 +79,7 @@ readable:
 
 | State | Handler | Responsibility |
 |---|---|---|
-| `SKIP_AHEAD` | `handleStateSkipAhead` | Error recovery — consume until the next separator |
+| `SKIP_AHEAD` | `handleStateSkipAhead` | Error recovery — consume until the next separator outside quotes and comments |
 | `TRIM` | `handleStateTrim` | Skip leading separators/whitespace; signal fall-through |
 | `ADDRESS` | `handleStateAddress` | The addr-spec walk (local-part `@` domain, display name) |
 | `SQUARE_BRACKET` | `handleStateSquareBracket` | `[...]` domain / address literal |

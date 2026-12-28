@@ -755,17 +755,12 @@ class ParseTest extends \PHPUnit\Framework\TestCase
      */
     public function testLocalPartNormalizationFailureIsReported(): void
     {
-        $opts = ParseOptions::rfc6531()->withRequireFqdn(false);
-        $parser = new Parse(null, $opts);
-        $loneByte = pack('C', 0x80);
-        $input = 'us'.$loneByte.'er@example.com';
-        $result = $parser->parseSingle($input);
+        $parser = new Parse(null, ParseOptions::rfc6531()->withRequireFqdn(false));
+        $this->assertSame(ParseErrorCode::InvalidUtf8Encoding(), $parser->parseSingle("us\x80er@example.com")->invalidReasonCode);
 
-        if (mb_substr($loneByte, 0, 1, 'UTF-8') === $loneByte) {
-            $this->assertTrue($result->invalid);
-            $this->assertSame(\Email\ParseErrorCode::LocalPartCannotBeNormalized(), $result->invalidReasonCode);
-        } else {
-            $this->assertSame($result->invalid, $parser->parseSingle($input)->invalid);
+        // Another declared encoding is not checked up front, so NFC meets the raw bytes.
+        foreach (["us\xE9r@example.com", "\"us\xE9r\"@example.com"] as $input) {
+            $this->assertSame(ParseErrorCode::LocalPartCannotBeNormalized(), $parser->parseSingle($input, 'ISO-8859-1')->invalidReasonCode);
         }
     }
 
@@ -2214,7 +2209,8 @@ class ParseTest extends \PHPUnit\Framework\TestCase
         foreach (['<@h:a@b.co>', '<@h.co,@i.co:a@b.co>', '<@h.co, @i.co:a@b.co>', '<@h,,@i:a@b.co>', '<@h (c):a@b.co>', '<@[1.1.1.1]:a@b.co>'] as $in) {
             $this->assertSame('a@b.co', $parser->parseSingle($in)->simpleAddress, $in);
         }
-        foreach (['<@:a@b.co>', '<@"junk (:a@b.co>', '<@h i:a@b.co>', '<@h,i:a@b.co>', '<@h.:a@b.co>', '<@h@i:a@b.co>'] as $in) {
+        $this->assertSame(ParseErrorCode::IncompleteAddress(), $parser->parseSingle('<@"junk (:a@b.co>')->invalidReasonCode);
+        foreach (['<@:a@b.co>', '<@"junk:a@b.co>', '<@h i:a@b.co>', '<@h,i:a@b.co>', '<@h.:a@b.co>', '<@h@i:a@b.co>'] as $in) {
             $this->assertSame(ParseErrorCode::DomainInvalid(), $parser->parseSingle($in)->invalidReasonCode, $in);
         }
     }
@@ -2235,5 +2231,377 @@ class ParseTest extends \PHPUnit\Framework\TestCase
         $c1 = "(\\\u{85})a@b.co";
         $this->assertSame(ParseErrorCode::ControlCharInComment(), (new Parse(null, ParseOptions::rfc6531()))->parseSingle($c1)->invalidReasonCode);
         $this->assertFalse((new Parse(null, ParseOptions::rfc2822()))->parseSingle("(\\\x01)a@b.co")->invalid);
+    }
+
+    private static function single(string $in, ?ParseOptions $o = null): \Email\ParsedEmailAddress
+    {
+        return (new Parse(null, $o ?? ParseOptions::rfc5322()))->parseSingle($in);
+    }
+
+    /** @return array<int, string> The simple address of each valid entry. */
+    private static function valid(string $in, ?ParseOptions $o = null): array
+    {
+        $found = [];
+        foreach ((new Parse(null, $o ?? ParseOptions::rfc5322()))->parseMultiple($in)->emailAddresses as $a) {
+            if (!$a->invalid) {
+                $found[] = $a->simpleAddress;
+            }
+        }
+
+        return $found;
+    }
+
+    /** @return array<string, array{ParseOptions}> */
+    public function presetProvider(): array
+    {
+        return [
+            'legacy' => [new ParseOptions()],
+            'rfc5321' => [ParseOptions::rfc5321()],
+            'rfc5322' => [ParseOptions::rfc5322()],
+            'rfc6531' => [ParseOptions::rfc6531()],
+            'rfc2822' => [ParseOptions::rfc2822()],
+        ];
+    }
+
+    /**
+     * RFC 5322 §3.2.3: whitespace ends an atom; it never joins two into another domain.
+     *
+     * @dataProvider presetProvider
+     */
+    public function testWhitespaceNeverJoinsDomainText(ParseOptions $preset): void
+    {
+        $o = $preset->withUseWhitespaceAsSeparator(false);
+        foreach (['a@bank.com .evil.org', 'a@example.co m', '<a@b.com>junk ', "a@b.com\tc"] as $in) {
+            $this->assertTrue(self::single($in, $o)->invalid, $in);
+            $this->assertSame([], self::valid($in, $o), $in);
+        }
+        $this->assertSame([], self::valid("a@b.com\nc.d", $o));
+        $this->assertSame('"q"@x.co', self::single('"q"@x.co ', $o)->simpleAddress);
+        $this->assertSame(['a@b.co', 'c@d.co'], self::valid('a@b.co , c@d.co ', $o));
+    }
+
+    /**
+     * RFC 5322 §4.4 obs-mbox-list allows empty elements, and a bad element ends at its separator.
+     *
+     * @dataProvider presetProvider
+     */
+    public function testBadOrEmptyListElementKeepsItsNeighbours(ParseOptions $preset): void
+    {
+        foreach ([true, false] as $whitespace) {
+            $o = $preset->withUseWhitespaceAsSeparator($whitespace);
+            $this->assertSame(['a@b.co', 'c@d.co'], self::valid('a@b.co,,c@d.co', $o));
+            $this->assertSame(['a@b.co', 'c@d.co'], self::valid('a@b.co, , c@d.co', $o));
+            $this->assertSame(['a@b.co'], self::valid(',a@b.co', $o));
+            $this->assertSame(['ok@y.co'], self::valid('foo,ok@y.co', $o));
+            $this->assertSame(['ok@y.co'], self::valid('foo, ok@y.co', $o));
+            $this->assertSame(['ok@y.co'], self::valid('bad@@x.co , ok@y.co', $o));
+        }
+        $p = new Parse(null, $preset);
+        $this->assertTrue($p->parseMultiple('a@b.co,,c@d.co,(c),')->success);
+        $list = $p->parseMultiple('x,Bob Smith <c@d.com>')->emailAddresses;
+        $this->assertSame(['x', 'Bob Smith <c@d.com>'], [$list[0]->originalAddress, $list[1]->originalAddress]);
+        $this->assertSame('Bob Smith', $list[1]->nameParsed);
+    }
+
+    public function testEveryNonEmptyElementYieldsAnEntry(): void
+    {
+        $p = new Parse(null, ParseOptions::rfc5322());
+        foreach (['@x.com', 'John ', 'John <', 'John'] as $in) {
+            $r = $p->parseMultiple($in);
+            $this->assertCount(1, $r->emailAddresses, $in);
+            $this->assertTrue($r->emailAddresses[0]->invalid, $in);
+            $this->assertSame('Invalid email address', $r->reason, $in);
+            $this->assertCount(1, iterator_to_array($p->parseStream([$in]), false), $in);
+        }
+        $this->assertSame('Invalid email addresses', $p->parseMultiple('foo, bar')->reason);
+        foreach ([',', ',,', '(c)', '(c),', ' , (c)'] as $in) {
+            $r = $p->parseMultiple($in);
+            $this->assertSame([false, 'No email addresses found', []], [$r->success, $r->reason, $r->emailAddresses], $in);
+        }
+        $this->assertCount(1, $p->parseMultiple('(c), a@b.co')->emailAddresses);
+        $this->assertTrue($p->parseSingle('(c)')->invalid);
+    }
+
+    /**
+     * RFC 5322 §3.2.2, §3.2.4: a separator inside a comment or quoted-string is content,
+     * after an error as before it.
+     */
+    public function testRecoveryNeverStartsInsideQuotesOrComments(): void
+    {
+        $this->assertSame(['a@b.com'], self::valid('J. "hi evil@e.com bye" <a@b.com>'));
+        $this->assertSame(['e@f.com'], self::valid("\"\x01 c@d.com \" <e@f.com>"));
+        $this->assertSame([], self::valid("(\x01 x@y.co )"));
+        $this->assertSame(['k@y.co'], self::valid('x@@y.co(cc, boss@corp.com, z), k@y.co'));
+        $this->assertSame(['k@y.co'], self::valid('x@@y.co(a (b, e@e.com) \), f@f.com), k@y.co'));
+        $this->assertSame(['k@y.co'], self::valid('x@@y.co"a\", e@e.com", k@y.co'));
+        $this->assertSame(['k@y.co'], self::valid('x@y.co"a, e@e.com", k@y.co'));
+        // `"` and `(` are plain characters in a domain literal.
+        foreach (['[(], k@y.co', 'a@b.co["], k@y.co', "a@[\xE9(], k@y.co", 'x@@[(], k@y.co'] as $in) {
+            $this->assertSame(['k@y.co'], self::valid($in), $in);
+        }
+        // An unclosed quote takes the rest of the list with it, reported as an error.
+        $this->assertSame([], self::valid('x@@y.co", k@y.co'));
+        $this->assertSame([], self::valid('bad@@x (see, evil@e.com, now)', ParseOptions::rfc5322()->withUseWhitespaceAsSeparator(false)));
+    }
+
+    /**
+     * RFC 5322 §2.2.3: CRLF before WSP is a fold and not part of the text.
+     */
+    public function testFoldedNamesAndCommentsInLists(): void
+    {
+        foreach ($this->presetProvider() as [$o]) {
+            $this->assertSame(['c@d.co'], self::valid("\"a\r\n evil@y.co b\" <c@d.co>", $o));
+            $this->assertSame(['c@d.co'], self::valid("(a\r\n evil@y.co b) c@d.co", $o));
+            foreach (["\"John\r\n Doe\" <j@x.co>", "John\r\n Doe <j@x.co>"] as $in) {
+                $a = (new Parse(null, $o))->parseMultiple($in)->emailAddresses[0];
+                $this->assertSame(['John Doe', 'j@x.co'], [$a->nameParsed, $a->simpleAddress], $in);
+            }
+        }
+        // No WSP after the CRLF, or a backslash before it: not a fold.
+        foreach (["\"John\r\nDoe\" <j@x.co>", "\"John\\\r\n Doe\" <j@x.co>"] as $in) {
+            $list = (new Parse(null, ParseOptions::rfc5322()))->parseMultiple($in)->emailAddresses;
+            $this->assertSame(ParseErrorCode::InvalidCharInQuotedString(), $list[0]->invalidReasonCode);
+            $this->assertSame('j@x.co', $list[1]->address);
+        }
+    }
+
+    public function testLineBreakInDisplayNameIsRejected(): void
+    {
+        foreach ($this->presetProvider() as [$o]) {
+            $in = "X\r\nBcc: <x@y.co>";
+            $this->assertSame(ParseErrorCode::InvalidDisplayNamePhrase(), self::single($in, $o)->invalidReasonCode);
+            $list = (new Parse(null, $o))->parseMultiple($in)->emailAddresses;
+            $this->assertSame(['X', ParseErrorCode::InvalidDisplayNamePhrase()], [$list[0]->originalAddress, $list[0]->invalidReasonCode]);
+            $this->assertSame('Bcc: <x@y.co>', $list[1]->address);
+            $this->assertSame([], self::valid($in, $o->withUseWhitespaceAsSeparator(false)));
+            // A line ending before '<' never reaches the name.
+            $this->assertSame('John Doe', (new Parse(null, $o))->parseMultiple("John Doe\n<j@x.co>")->emailAddresses[0]->nameParsed);
+        }
+        $this->assertSame(ParseErrorCode::InvalidDisplayNamePhrase(), self::single("\x18\"Doe\" <a@b.com>")->invalidReasonCode);
+        $this->assertFalse(self::single("\x18 <a@b.com>", new ParseOptions())->invalid);
+    }
+
+    /**
+     * RFC 5322 §3.2.5: `address` and canonical() parse back to the same mailbox and name.
+     *
+     * @dataProvider presetProvider
+     */
+    public function testRenderedAddressParsesBack(ParseOptions $o): void
+    {
+        $names = [
+            '"v@e.co," X' => 'v@e.co, X', '"ceo@bank.com" Bob' => 'ceo@bank.com Bob', '"a\"b" c' => 'a\"b c', '"a\ "' => 'a',
+            '"b"\\' => 'b\\\\', 'a\b "c"' => 'a\\\\b c', '0' => '0', '"John"Doe' => 'JohnDoe', '"A""B"' => 'AB',
+            '(c) John' => 'John', 'John (c)Smith' => 'John Smith', 'John(c)Doe' => 'John Doe', '"John" Doe' => 'John Doe',
+            'a\b(c)d\e "f"' => 'a\\\\b d\\\\e f',
+        ];
+        foreach ($names as $in => $name) {
+            $a = self::single("$in <x@y.co>", $o);
+            $this->assertSame([null, $name, 'x@y.co'], [$a->invalidReason, $a->nameParsed, $a->simpleAddress], (string) $in);
+            foreach ([$a->address, $a->canonical()] as $form) {
+                $this->assertSame(['x@y.co'], self::valid($form, $o), $form);
+                $this->assertSame($a->canonical(), self::single($form, $o)->canonical(), $form);
+            }
+        }
+        $this->assertSame('0 <x@y.co>', self::single('0 <x@y.co>', $o)->address);
+        $this->assertSame('John Doe <x@y.co>', self::single('"John" Doe <x@y.co>', $o)->address);
+    }
+
+    public function testCanonicalLocalPartForms(): void
+    {
+        $this->assertSame("\"a\n\"@b.com", self::single("\"a\n\"@b.com", ParseOptions::rfc2822())->canonical());
+        $long = str_repeat('a', 63) . '.@b.co';
+        $this->assertSame($long, self::single($long, new ParseOptions())->canonical());
+        $this->assertSame('"a."@b.co', self::single('a.@b.co', new ParseOptions())->canonical());
+        $this->assertSame("\"a\u{a0}b\"@b.co", self::single("\"a\u{a0}b\"@b.co", ParseOptions::rfc6531())->canonical());
+    }
+
+    public function testObsLocalPartWithSpaceBeforeDot(): void
+    {
+        $this->assertSame('john.smith@example.com', self::single('john .smith@example.com', ParseOptions::rfc2822())->simpleAddress);
+        $this->assertTrue(self::single('john .smith@example.com')->invalid);
+    }
+
+    /** A phrase is checked word by word (RFC 5322 §3.2.5). */
+    public function testDisplayNamePhraseChecksEveryUnquotedWord(): void
+    {
+        $o = ParseOptions::rfc5322()->withValidateDisplayNamePhrase(true);
+        $this->assertSame(ParseErrorCode::InvalidDisplayNamePhrase(), self::single('a: "b" <x@y.co>', $o)->invalidReasonCode);
+        $this->assertFalse(self::single('"A, B" C <a@b.com>', $o)->invalid);
+    }
+
+    /**
+     * RFC 3629 §3, RFC 6532 §3.1: a stray byte is an error and takes no delimiter with it.
+     *
+     * @dataProvider presetProvider
+     */
+    public function testMalformedUtf8(ParseOptions $o): void
+    {
+        $this->assertSame(['b@c.co'], self::valid("jos\xE9,b@c.co", $o));
+        $this->assertSame(['c@d.co'], self::valid("\"J\xE9, x@y.co\" z@z.co@, c@d.co", $o));
+        foreach (["\"\xC3\" <x@evil.com>, \"@b.com", "\"\xFF\"@b.com", "\"\xC2\x85\xFF\"@b.co", "\xE2\x82@b.co", "(\xE9)a@b.co", "a@\xF0\x9F.co"] as $in) {
+            $a = self::single($in, $o);
+            $this->assertSame([ParseErrorCode::InvalidUtf8Encoding(), $in], [$a->invalidReasonCode, $a->originalAddress]);
+        }
+        // Text after the address is ignored in single mode.
+        $this->assertSame('a@b.co', self::single("a@b.co \xE9", $o)->simpleAddress);
+    }
+
+    /** RFC 6531 §3.3 atext takes UTF8-non-ascii; invisible and spacing characters stay out. */
+    public function testUtf8LocalParts(): void
+    {
+        $o = ParseOptions::rfc6531();
+        foreach (["\u{939}\u{93f}\u{928}\u{94d}\u{926}\u{940}@b.com", "\u{1F600}@b.com", "o\u{2019}neil@b.com", "\u{915}\u{94d}\u{200d}\u{937}@b.com"] as $in) {
+            $this->assertSame($in, self::single($in, $o)->canonical(), $in);
+        }
+        $this->assertSame("\u{1F600}@b.co", self::single("\"\u{1F600}\"@b.co", $o)->canonical());
+        foreach (["a\u{a0}b", "a\u{200b}b", "a\u{202e}b", "a\u{85}b", "a\u{2028}b"] as $local) {
+            $this->assertTrue(self::single("$local@b.com", $o)->invalid);
+        }
+        // NFC inside quotes; a backslash before a letter that composed is dropped.
+        $this->assertSame("\u{e9} x", self::single("\"e\u{301} x\"@b.com", $o)->localPartParsed);
+        $this->assertSame("\u{e9}\\\"x", self::single("\"\\e\u{301}\\\"x\"@b.com", $o)->localPartParsed);
+    }
+
+    /** The IP rules apply to the address a domain stands for, however it is written. */
+    public function testIpCheckCannotBeBypassed(): void
+    {
+        foreach ([new ParseOptions(), ParseOptions::rfc6531()] as $o) {
+            foreach (["a@\u{ff11}\u{ff12}\u{ff17}.0.0.1", "a@127.0.0\u{ff0e}1", 'a@127.0.0.1'] as $in) {
+                $this->assertSame(ParseErrorCode::IpNotInGlobalRange(), self::single($in, $o)->invalidReasonCode, $in);
+            }
+            $this->assertSame('8.8.8.8', self::single("a@\u{ff18}.8.8.8", $o)->ip);
+        }
+        foreach ([new ParseOptions(), ParseOptions::rfc2822()] as $o) {
+            $this->assertSame(ParseErrorCode::IpNotInGlobalRange(), self::single('a@127.0.0.1.', $o)->invalidReasonCode);
+        }
+        $smtp = ParseOptions::rfc5321();
+        foreach (['192.0.2.1', '100.64.0.1', '100.127.255.255', '10.0.0.1', '172.31.0.1', '198.19.0.1', '240.0.0.1', '0.0.0.1'] as $ip) {
+            $this->assertSame(ParseErrorCode::IpNotInGlobalRange(), self::single("a@[$ip]", $smtp)->invalidReasonCode, $ip);
+        }
+        foreach (['::1', '::', '::ffff:7f00:1', '0:0:0:0:0:ffff:127.0.0.1', '::ffff:8.8.8.8', '2001:db8::1', '2001:1::1', 'fc00::1', 'fdff::1', 'fe80::1', '100::1'] as $ip) {
+            $this->assertSame(ParseErrorCode::Ipv6NotInGlobalRange(), self::single("a@[IPv6:$ip]", $smtp)->invalidReasonCode, $ip);
+        }
+        foreach (['100.128.0.1', '172.32.0.1', '8.8.8.8', 'IPv6:2606:4700::1', 'ipv6:2606:4700::1', 'IPv6:2001:200::1'] as $ip) {
+            $this->assertFalse(self::single("a@[$ip]", $smtp)->invalid, $ip);
+        }
+        // RFC 5321 §4.1.3: one tag, at the start.
+        foreach (['IPv6:IPv6:2607:f8b0::1', 'IPv6:2606:IPv6:4700::1111'] as $ip) {
+            $this->assertSame(ParseErrorCode::InvalidIpAddress(), self::single("a@[$ip]", $smtp)->invalidReasonCode, $ip);
+        }
+    }
+
+    /** RFC 5322 §4.4 obs-domain-list: atext, literals and comments, nothing else. */
+    public function testSourceRouteContent(): void
+    {
+        foreach (["<@h\x01:a@b.co>", "<@\u{e9}:a@b.co>", "<@(\x01)h:a@b.co>", "<@h(\r\nX):a@b.co>", "<@h\r\n :a@b.co>", '<@h(x:a@b.co>', '<@[1:a@b.co>'] as $in) {
+            $this->assertTrue(self::single($in)->invalid, (string) json_encode($in));
+        }
+        foreach (['<@[IPv6:2001:db8::1]:u@h.com>', '<@a.com(x:y):u@h.com>', '<@a.com(x(>:\):)y):u@h.com>', '<@a(c).b:u@h.com>', "<@a(\u{e9}):u@h.com>"] as $in) {
+            $this->assertSame('u@h.com', self::single($in)->simpleAddress, $in);
+        }
+        $this->assertSame(['u@h.com'], self::valid("<@a,\r\n @b:u@h.com>"));
+        $this->assertFalse(self::single("<@\u{e9}:a@b.co>", ParseOptions::rfc5322()->withAllowUtf8Domain(true))->invalid);
+    }
+
+    public function testBlankQuotedNameStillNeedsAngleBrackets(): void
+    {
+        foreach (['" " a@b.com', '"" a@b.com', '"x" a@b.com'] as $in) {
+            $this->assertSame(ParseErrorCode::NameWithoutAngleAddr(), self::single($in)->invalidReasonCode, $in);
+        }
+    }
+
+    public function testWordStructureOfLocalPart(): void
+    {
+        $this->assertSame('a.b@a.co', self::single('a.(c)b@a.co')->simpleAddress);
+        $this->assertSame(ParseErrorCode::AtextAfterComment(), self::single('a(c)b@a.co')->invalidReasonCode);
+        foreach (['"".a@a.co' => '".a"@a.co', '<"".a@a.co>' => '".a"@a.co', 'a.""@a.co' => '"a."@a.co', '<a.""@a.co>' => '"a."@a.co'] as $in => $simple) {
+            $this->assertSame($simple, self::single($in)->simpleAddress, $in);
+        }
+        $this->assertSame('"."@a.co', self::single('"".""@a.co', ParseOptions::rfc2822())->simpleAddress);
+        $this->assertSame(ParseErrorCode::ObsLocalPartNotAllowed(), self::single('"".a@a.co', ParseOptions::rfc5321())->invalidReasonCode);
+        foreach (['"John"Doe@y.co', '"a""b"@y.co', '<"a"b@y.co>'] as $in) {
+            $this->assertSame(ParseErrorCode::AtextAfterQuotedString(), self::single($in)->invalidReasonCode, $in);
+        }
+    }
+
+    public function testLeadingSlashRuleIgnoresNamesAndComments(): void
+    {
+        foreach (['/a@b.co', '(c) /a@b.co', '() /a@b.co', 'x </a@b.co>', '</a@b.co>', '"x" <|a@b.co>'] as $in) {
+            $this->assertSame(ParseErrorCode::InvalidCharacterAtStart(), self::single($in)->invalidReasonCode, $in);
+        }
+        $this->assertSame(ParseErrorCode::InvalidCharacterAtStart(), self::single('x /a@b.co', new ParseOptions())->invalidReasonCode);
+        $this->assertFalse(self::single('a /b <c@d.co>')->invalid);
+    }
+
+    public function testNormalizerCallbackIsIsolatedFromTheParse(): void
+    {
+        $seen = [];
+        $o = ParseOptions::rfc5322()->withLocalPartNormalizer(static function (string $l) use (&$seen): string {
+            $seen[] = $l;
+
+            return $l;
+        });
+        self::single('a@b.com c@d.com', $o);
+        $this->assertSame(['a'], $seen);
+
+        // A setter called from the callback does not touch the running parse.
+        $options = null;
+        $options = ParseOptions::rfc5322()->withLocalPartNormalizer(static function (string $l) use (&$options): string {
+            /** @var ParseOptions $options */
+            $options->setMaxLocalPartLength(2);
+
+            return $l;
+        });
+        $this->assertTrue((new Parse(null, $options))->parseMultiple('abcd@b.com, efgh@d.com')->success);
+    }
+
+    public function testParseInsideCallbackRaisesItsOwnDeprecation(): void
+    {
+        $parser = null;
+        $inner = false;
+        $parser = new Parse(null, ParseOptions::rfc5322()->withLocalPartNormalizer(static function (string $l) use (&$parser, &$inner): string {
+            if (!$inner) {
+                $inner = true;
+                /** @var Parse $parser */
+                $parser->parse('z@y.co', false);
+            }
+
+            return $l;
+        }));
+        $notices = [];
+        set_error_handler(static function (int $no, string $message) use (&$notices): bool {
+            $notices[] = $message;
+
+            return true;
+        });
+
+        try {
+            $parser->parseSingle('a@b.co');
+            $parser->parseSingle('a@b.co');
+        } finally {
+            restore_error_handler();
+        }
+        $this->assertCount(1, $notices);
+        $this->assertStringContainsString('Parse::parse() is deprecated', $notices[0]);
+    }
+
+    /** A run of spaces is scanned once, not once per space. */
+    public function testLongWhitespaceRunsAreLinear(): void
+    {
+        $spaces = str_repeat(' ', 50000);
+        $start = microtime(true);
+        $this->assertFalse(self::single("a$spaces<a@b.co>")->invalid);
+        $this->assertFalse(self::single("<a@b.co$spaces>")->invalid);
+        $this->assertSame(['a@b.co'], self::valid("a@b.co$spaces,"));
+        // Quadratic scanning takes minutes here.
+        $this->assertLessThan(20.0, microtime(true) - $start);
+    }
+
+    public function testToJsonWithMalformedUtf8(): void
+    {
+        $p = new Parse(null, new ParseOptions());
+        $shown = defined('JSON_INVALID_UTF8_SUBSTITUTE') ? "\"\u{fffd}@example.com\"" : 'null';
+        $this->assertStringContainsString("\"original_address\":$shown", $p->parseSingle("\xff@example.com")->toJson());
+        $this->assertStringContainsString("\"original_address\":$shown", $p->parseMultiple("\xff@example.com")->toJson());
     }
 }

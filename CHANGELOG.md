@@ -30,11 +30,38 @@ Every deprecation now raises a runtime `E_USER_DEPRECATED` notice through `trigg
 - **Chaining on `Parse::setLogger()`**: it returns `void` in 4.0 (`Psr\Log\LoggerAwareInterface`). This cannot raise a notice; split `$parser->setLogger($l)->…` into two statements.
 
 ### Fixed
+Wrong or missing addresses:
+- **Whitespace joined two pieces of text into another domain** with `useWhitespaceAsSeparator` off: `a@bank.com .evil.org` was accepted as `a@bank.com.evil.org`, and `<a@b.com>junk ` with the name `junk`. Whitespace now ends the domain (RFC 5322 §3.2.3).
+- **A bad or empty list element took the next address with it.** `foo,a@b.com`, `a@b.com,,c@d.com`, `,a@b.com` and `a@@b.com , c@d.com` lost a valid address, and `original_address` could hold text that was not in the input. An element now ends at its separator, and empty elements are skipped (RFC 5322 §4.4).
+- **Recovery after an error started inside quoted strings and comments**, so `J. "hi evil@e.com bye" <a@b.com>` returned `evil@e.com` as valid. Separators inside them are content (RFC 5322 §3.2.2, §3.2.4).
+- **Folded headers were misread in lists.** `"a\r\n evil@y.co b" <c@d.co>` returned `evil@y.co` and lost `c@d.co`. CRLF before a space or tab is now removed in quoted strings, comments and names (RFC 5322 §2.2.3).
+- **`address` lost the quotes of a name whose last word was unquoted.** `"ceo@bank.com" Bob <x@y.com>` rendered as `ceo@bank.com Bob <x@y.com>`, which parses as `ceo@bank.com`.
+- **`rfc2822()` moved part of a local part into the name.** `john .smith@example.com` gave `.smith@example.com`; it is `john.smith@example.com` (RFC 5322 §4.4).
+- **A truncated UTF-8 sequence swallowed the delimiter after it**, hiding a comma or closing quote, and malformed UTF-8 was accepted in quoted local parts, where it also hid C1 controls. Now `InvalidUtf8Encoding()`.
+
+Checks that could be bypassed:
+- **Line breaks and controls in unquoted display names.** `X\r\nBcc: <a@b.com>` was accepted with the line break in `address`. Now `InvalidDisplayNamePhrase()`; other controls follow `rejectC0Controls`.
+- **Quadratic time on long whitespace runs.** 8,000 spaces took seconds; a run is now scanned once.
+- **The global-range IP check** missed full-width digits and dots (`a@１２７.0.0.1`), a trailing dot (`a@127.0.0.1.`) and, on PHP 8.1, documentation, shared and IPv4-mapped ranges.
+- **`validateDisplayNamePhrase`** checked only the last word of a name; `a: "b" <x@y.com>` passed and `"A, B" C <x@y.com>` failed.
+- **`" " a@b.com`** slipped past the angle-bracket rule, and a name or comment hid a leading `/` or `|`.
+- **A `localPartNormalizer` callback** could change the options of the running parse, was called on text `parseSingle()` ignores, and could call the deprecated `parse()` without a notice.
+
+Rendering, fields and rarer syntax:
+- `canonical()` no longer adds a backslash to `"a\"b" c`, leaves a line feed outside quotes, or quotes a local part past 64 octets; `address` keeps the name `0` and never has an unterminated quote (`"a\ " <a@b.com>`).
+- A comment between two words of a name separates them (`John (c)Smith` is `John Smith`), and one before a name leaves no space.
+- `"John"Doe <a@b.com>` is accepted, as `John"Doe" <a@b.com>` was (RFC 5322 §3.2.5).
+- `a.(c)b@c.com`, `"".a@c.com` and `a.""@c.com` are accepted where RFC 5322 §4.4 allows them; `rfc2822()` no longer drops the quotes of `"".""@c.com`.
+- `[IPv6:IPv6:…]` is rejected and `[ipv6:…]` accepted (RFC 5321 §4.1.3, RFC 5234 §2.3).
+- `rfc6531()` accepts combining marks, emoji and punctuation in unquoted local parts (RFC 6531 §3.3) and applies NFC to quoted ones. Spaces, controls and invisible format characters stay rejected.
+- `parseMultiple()` reports `,` as a failure, gives an entry for `@b.com` and `John `, and uses the singular reason for one invalid address.
+- `toJson()` substitutes bytes that are not UTF-8 instead of returning `{}` (on PHP 7.1 the affected string is `null`).
+
 - **A comment inside a domain label was removed and the halves joined.** `user@goo(x)gle.com` was accepted as `user@google.com`, a different domain, on every preset. RFC 5322 §3.2.3 CFWS surrounds an atom and never splits it; now `AtextAfterComment()`. A comment next to a dot (`a@b(c).co`) is still accepted.
 - **Text leaked between the display name and the local part.** `."q"<"q"@x>` gave local part `".q"` and `<"" a@x>` gave `"a"`. Now `UnquotedPeriodInDisplayName()` and `WhitespaceInAddress()`.
 - **Whitespace followed by a comment was rejected where RFC 5322 allows it**: `a@ (c)b.co`, `<a (c)@b.co>` and `< (c)a@b.co>` now parse.
 - **A backslash let a control character into a comment.** `rejectC0Controls` and `rejectC1Controls` refuse controls in comments, but not after `\`, so a line break could reach `ParsedEmailAddress::$comments`. Now `ControlCharInComment()`, as in quoted strings.
-- **A source route was accepted without being checked.** With `allowObsRoute` on, anything between `<@` and `:` was taken, so `<@:a@b.co>` and `<@"junk (:a@b.co>` parsed. The route must now be an RFC 5322 §4.4 obs-domain-list; otherwise `DomainInvalid()`.
+- **A source route was accepted without being checked.** With `allowObsRoute` on, anything between `<@` and `:` was taken, so `<@:a@b.co>` and `<@"junk (:a@b.co>` parsed. The route must now be an RFC 5322 §4.4 obs-domain-list, of atext, literals (IPv6 included) and comments; otherwise `DomainInvalid()`.
 - **Dot rules did not look past CFWS next to a quoted word.** `"a". @b`, `"a".(c)@b` and `a.(c)."b"@c` were accepted with a trailing or doubled dot in the local part; `rfc5322()` rejects them now.
 - **Whitespace between a quoted local part and `@` turned the local part into a display name.** `"x" @example.com` parsed as name `x` and address `""@example.com`; RFC 5322 §3.2.4 allows CFWS after a quoted-string, so it is now `"x"@example.com`, as `x @example.com` already was.
 - **A `>` with no `<` was accepted.** `a@example.com>` and `a@[1.2.3.4]>` parsed as valid on every preset; `>` only closes an angle-addr (RFC 5322 §3.4). Now `UnmatchedClosingAngle`. Found by the Lean model of the parser.
