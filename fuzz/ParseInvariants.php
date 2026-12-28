@@ -7,6 +7,7 @@ namespace Email\Fuzz;
 use Email\Parse;
 use Email\ParsedEmailAddress;
 use Email\ParseOptions;
+use Email\ParseResult;
 
 /**
  * Properties every input must satisfy under every preset. Shared by the
@@ -31,6 +32,9 @@ final class ParseInvariants
             'rfc6531' => ParseOptions::rfc6531(),
             'rfc2822' => ParseOptions::rfc2822(),
         ];
+        foreach (['legacy', 'rfc5322', 'rfc6531'] as $preset) {
+            $this->presets["$preset, comma only"] = $this->presets[$preset]->withUseWhitespaceAsSeparator(false);
+        }
         $this->parsers = array_map(static fn (ParseOptions $o): Parse => new Parse(null, $o), $this->presets);
     }
 
@@ -71,8 +75,29 @@ final class ParseInvariants
             $fail('reused parser differs from a fresh one');
         }
 
+        $this->checkList($parser, $input, $many, $fail);
+
         if ($one->invalid) {
             return;
+        }
+
+        // `address` and canonical() keep the mailbox and the display name.
+        $name = self::decode($one->nameParsed);
+        foreach (['address' => $one->address, 'canonical()' => $one->canonical()] as $what => $form) {
+            $list = $parser->parseMultiple($form)->emailAddresses;
+            if (count($list) !== 1 || $list[0]->invalid) {
+                $fail("$what is not one valid address", $form);
+            }
+            if ($list[0]->domainPart !== $one->domainPart || self::decode($list[0]->localPartParsed) !== self::decode($one->localPartParsed)) {
+                $fail("$what names another mailbox", $form);
+            }
+            // A bare backslash outside quotes is literal, so only quoted names decode.
+            if (($one->name[0] ?? '') === '"' && self::decode($list[0]->nameParsed) !== $name) {
+                $fail("$what changes the display name", $form);
+            }
+            if (strpbrk($form, "\r\n") !== false && !str_contains($one->name . $one->localPart, '"')) {
+                $fail("$what has a line break outside quotes", $form);
+            }
         }
 
         // simpleAddress is a fixed point.
@@ -98,6 +123,48 @@ final class ParseInvariants
         if ($preset === 'rfc5321' && (strlen(self::decode($one->localPartParsed)) > 64 || strlen($one->simpleAddress) > 254)) {
             $fail('RFC 5321 length limit exceeded', $one->simpleAddress);
         }
+    }
+
+    /**
+     * List properties: success means at least one address and no invalid one, every
+     * original address is text of the input, and an address before or after the
+     * input is found whatever the input holds.
+     *
+     * @param callable(string, string=): never $fail
+     */
+    private function checkList(Parse $parser, string $input, ParseResult $many, callable $fail): void
+    {
+        $invalid = 0;
+        foreach ($many->emailAddresses as $a) {
+            $invalid += (int) $a->invalid;
+            if (!str_contains($input, $a->originalAddress)) {
+                $fail('original_address is not in the input', $a->originalAddress);
+            }
+        }
+        if ($many->success !== ($invalid === 0 && $many->emailAddresses !== [])) {
+            $fail('success does not match the entries');
+        }
+
+        $before = $parser->parseMultiple('s@t.co,' . $input)->emailAddresses;
+        if (($before[0]->address ?? '') !== 's@t.co' || self::arrays(array_slice($before, 1)) !== self::arrays($many->emailAddresses)) {
+            $fail('an address before the input changes the result');
+        }
+        // An open quote, comment, literal or route may take the rest of the list.
+        if (strpbrk($input, '"([<\\') === false) {
+            $after = $parser->parseMultiple($input . ',u@v.co')->emailAddresses;
+            if ($after === [] || $after[count($after) - 1]->address !== 'u@v.co') {
+                $fail('an address after the input is lost');
+            }
+        }
+    }
+
+    /**
+     * @param array<int, ParsedEmailAddress> $addresses
+     * @return array<int, array<string, mixed>>
+     */
+    private static function arrays(array $addresses): array
+    {
+        return array_map(static fn (ParsedEmailAddress $a): array => $a->toArray(), array_values($addresses));
     }
 
     /**

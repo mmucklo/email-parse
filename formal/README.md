@@ -109,7 +109,7 @@ obsolete forms, `may` with §4.4 obs-local-part and obs-domain. Two properties:
 - `complete`: everything in `must` is accepted.
 
 Both hold for inputs of any length: the model has finitely many states, and
-`check.py search` visits every one reachable (28,256 model and grammar pairs).
+`check.py search` visits every one reachable (10,948 model and grammar pairs).
 They are statements about the verdict, not about which text ends up in which
 field. Abstracted: the content of quoted-strings, comments and literals, domain
 label rules, length limits, and `.` in a display name, which the parser rejects
@@ -120,14 +120,14 @@ Before the fixes in 3.10, `check.py bugs` listed inputs such as
 everything up to six tokens was clean, which led to `<"" a@b>` and `<a (c)@b>`.
 
 ```bash
-cd z3 && python3 check.py search        # both properties, about 2 minutes, no Z3
+cd z3 && python3 check.py search        # both properties, about 40 seconds, no Z3
 cd z3 && python3 check.py bugs 6        # list counterexamples (pip install z3-solver)
 cd z3 && python3 check.py golden        # regenerate mailbox.golden
 ```
 
 Drift check. `tests/Z3ModelDriftTest.php` replays the model's verdicts for all
-111,110 inputs of up to five tokens. Checked once: every input of six tokens,
-and one input for every reachable state and next token (190,480), agree.
+111,110 inputs of up to five tokens. Before the last round of 3.10 fixes, every
+input of six tokens and one input per reachable state and next token agreed too.
 
 Alloy, Dafny and Rocq were tried on quoted-pair and nested-comment lexing, and
 Bitwuzla on the `bugs` queries. None found a fault the others had not, so they

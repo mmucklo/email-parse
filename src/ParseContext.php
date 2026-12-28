@@ -24,6 +24,9 @@ namespace Email;
  */
 final class ParseContext
 {
+    /** Non-ASCII that is not accepted as atext: separators, controls, format characters (ZWNJ/ZWJ excepted). */
+    public const UTF8_NOT_ATEXT = '/[^\x00-\x7F\p{L}\p{M}\p{N}\p{P}\p{S}\x{200C}\x{200D}]/u';
+
     // --- Per-parse input snapshot and hoisted config (set once in parse(),
     //     never reset between addresses). ---
 
@@ -50,6 +53,15 @@ final class ParseContext
 
     /** @var array<string, bool> Insignificant (foldable/trimmable) whitespace, as a lookup map. */
     public array $allowedWhitespace = [];
+
+    /** Whether CRLF before WSP is a fold (RFC 5322 §2.2.3); not in strict single mode. */
+    public bool $allowFolding = false;
+
+    /** Configuration this parse runs with. */
+    public ParseOptions $options;
+
+    /** Index just past the whitespace run last scanned. */
+    public int $whitespace_run_end = 0;
 
     // --- Loop control state (state/subState reset per address by parse()). ---
 
@@ -173,8 +185,44 @@ final class ParseContext
      */
     public bool $comment_after_domain_atext = false;
 
-    /** True when an empty quoted-string (`""`) was read as a display-name word. */
-    public bool $name_empty_quoted = false;
+    /** A display-name word was read, even an empty one (`""`). */
+    public bool $name_has_word = false;
+
+    /** Some display-name word is quoted; name_quoted describes the last one. */
+    public bool $name_has_quoted = false;
+
+    /** A non-atext character was read outside quotes before '<' or '@'. */
+    public bool $name_has_non_atext = false;
+
+    /** Such a character was a control. */
+    public bool $name_has_control = false;
+
+    /** @var array<int, int> Offsets of unquoted backslashes in name_parsed. */
+    public array $name_backslashes = [];
+
+    /** @var array<int, int> Offsets of unquoted backslashes in address_temp. */
+    public array $temp_backslashes = [];
+
+    /** @var array<int, true> Offsets in the pending word where a comment stood. */
+    public array $temp_gaps = [];
+
+    /** Text directly follows a quoted word (`"a"b`): invalid once '@' confirms a local part. */
+    public bool $atext_after_quote = false;
+
+    /** The next character in a quoted-string is the target of a quoted-pair. */
+    public bool $quote_escaped = false;
+
+    /** Inside a domain literal of a source route. */
+    public bool $route_in_literal = false;
+
+    /** Where skip-ahead stands: inside a quoted-string, comment or domain literal. */
+    public bool $skip_quote = false;
+
+    public bool $skip_literal = false;
+
+    public int $skip_comment_level = 0;
+
+    public bool $skip_escaped = false;
 
     /**
      * Accumulates the obs-route prefix (everything between `<` and the
@@ -242,7 +290,20 @@ final class ParseContext
         $this->had_angle_addr = false;
         $this->local_after_dot = false;
         $this->comment_after_domain_atext = false;
-        $this->name_empty_quoted = false;
+        $this->name_has_word = false;
+        $this->name_has_quoted = false;
+        $this->name_has_non_atext = false;
+        $this->name_has_control = false;
+        $this->name_backslashes = [];
+        $this->temp_backslashes = [];
+        $this->temp_gaps = [];
+        $this->atext_after_quote = false;
+        $this->quote_escaped = false;
+        $this->route_in_literal = false;
+        $this->skip_quote = false;
+        $this->skip_literal = false;
+        $this->skip_comment_level = 0;
+        $this->skip_escaped = false;
         $this->obs_route = '';
     }
 }

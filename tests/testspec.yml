@@ -1825,12 +1825,12 @@
         name_parsed: ''
         local_part: test1
         local_part_parsed: test1
-        domain_part: example.comtest2
-        domain: example.comtest2
+        domain_part: example.com
+        domain: example.com
         domain_ascii: null
         ip: ''
         invalid: true
-        invalid_reason: "Multiple at '@' symbols in email address"
+        invalid_reason: "Stray at '@' symbol found after domain name"
         comments: []
 -
   emails: 'test1@example.com; test2@example.com'
@@ -5197,7 +5197,7 @@
   multiple: true
   result:
     success: false
-    reason: 'Invalid email addresses'
+    reason: 'Invalid email address'
     email_addresses:
       -
         address: a@example.com

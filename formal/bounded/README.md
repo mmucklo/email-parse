@@ -52,16 +52,16 @@ symlink to another checkout's.
 | `inv A 4` | 137,560 | 0 |
 | `inv B 6` | 1,111,110 | 0 |
 | `inv C 6` | 1,111,110 | 0 |
-| `oracle B 6` | 1,111,110 | 13,134 `grammar_only`, 0 `parser_only` |
+| `oracle B 6` | 1,111,110 | 13,118 `grammar_only`, 0 `parser_only` |
 
 Within this bound the parser never accepts an address the grammar rejects.
 It rejects some the grammar accepts, because the regex checks syntax only:
 
 | Count | Code | Why the parser rejects it |
 |---|---|---|
-| 6,366 | `domain_contains_invalid_chars` | RFC 1035 §2.3.1 hostname letters, digits and hyphens (`a@!.a`) |
-| 3,870 | `domain_label_starts_or_ends_with_hyphen` | RFC 1035 §2.3.1 (`a@aa-`) |
+| 6,370 | `domain_contains_invalid_chars` | RFC 1035 §2.3.1 hostname letters, digits and hyphens (`a@!.a`) |
+| 3,874 | `domain_label_starts_or_ends_with_hyphen` | RFC 1035 §2.3.1 (`a@aa-`) |
 | 1,948 | `fqdn_required` | RFC 5321 §2.3.5 FQDN, `requireFqdn` in `rfc5321()` (`a@aaa`) |
 | 686 | `invalid_ip_address` | RFC 5321 §4.1.3 address-literal must be an IP (`a@[1]`) |
 | 218 | `missing_domain` | an empty literal `a@[]` |
-| 46 | `empty_quoted_local_part`, `leading_dot`, `local_part_contains_invalid_chars` | an empty quoted word (`""@a`, `"".1@a`, `a.""@a`); undecided whether to accept |
+| 22 | `empty_quoted_local_part` | `rejectEmptyQuotedLocalPart` in `rfc5321()` (`""@a`) |

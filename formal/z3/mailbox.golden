@@ -77,6 +77,8 @@ a.a@a
 a.a@L
 a.Q@a
 a.Q@L
+a.E@a
+a.E@L
 a@aaa
 a@aaC
 a@aaS
@@ -227,6 +229,12 @@ QSC@a
 QSC@L
 QSS@a
 QSS@L
+E.a@a
+E.a@L
+E.Q@a
+E.Q@L
+E.E@a
+E.E@L
 E@aaa
 E@aaC
 E@aaS
