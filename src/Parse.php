@@ -41,6 +41,17 @@ class Parse
         '::/127', '::ffff:0:0/96', '100::/64', '2001::/23', '2001:db8::/32', '2002::/16', 'fc00::/7', 'fe80::/10',
     ];
 
+    /** atext (RFC 5322 §3.2.3), as a lookup map: tested for every character. */
+    private const ATEXT = [
+        'a' => true, 'b' => true, 'c' => true, 'd' => true, 'e' => true, 'f' => true, 'g' => true, 'h' => true, 'i' => true, 'j' => true, 'k' => true, 'l' => true, 'm' => true,
+        'n' => true, 'o' => true, 'p' => true, 'q' => true, 'r' => true, 's' => true, 't' => true, 'u' => true, 'v' => true, 'w' => true, 'x' => true, 'y' => true, 'z' => true,
+        'A' => true, 'B' => true, 'C' => true, 'D' => true, 'E' => true, 'F' => true, 'G' => true, 'H' => true, 'I' => true, 'J' => true, 'K' => true, 'L' => true, 'M' => true,
+        'N' => true, 'O' => true, 'P' => true, 'Q' => true, 'R' => true, 'S' => true, 'T' => true, 'U' => true, 'V' => true, 'W' => true, 'X' => true, 'Y' => true, 'Z' => true,
+        '0' => true, '1' => true, '2' => true, '3' => true, '4' => true, '5' => true, '6' => true, '7' => true, '8' => true, '9' => true,
+        '!' => true, '#' => true, '$' => true, '%' => true, '&' => true, '\'' => true, '*' => true, '+' => true, '-' => true, '/' => true,
+        '=' => true, '?' => true, '^' => true, '_' => true, '`' => true, '{' => true, '|' => true, '}' => true, '~' => true,
+    ];
+
     /** The full set of whitespace characters, as a lookup map (RFC 5234 WSP + CR/LF). */
     private const WHITESPACE = [' ' => true, "\t" => true, "\r" => true, "\n" => true];
 
@@ -419,10 +430,38 @@ class Parse
         // the running parse keeps the configuration it started with.
         $ctx->options = $this->options->localPartNormalizer !== null ? clone $this->options : $this->options;
 
-        $curChar = null;
+        $curChar = '';
         for ($i = 0; $i < $len; ++$i) {
             $prevChar = $curChar; // Previous Character
             $curChar = $chars[$i]; // Current Character
+
+            // Inside an atom, take the rest of its atext at once. The first character
+            // went through handleStateAddress(), so no flag is pending; a separator or
+            // banned character still does.
+            if ((self::STATE_ADDRESS === $ctx->state || self::STATE_SKIP_AHEAD === $ctx->state)
+                && isset(self::ATEXT[$curChar], self::ATEXT[$prevChar])
+                && !isset($ctx->separators[$curChar]) && !isset($ctx->bannedChars[$curChar])) {
+                $run = $curChar;
+                while ($i + 1 < $len && isset(self::ATEXT[$chars[$i + 1]])
+                    && !isset($ctx->separators[$chars[$i + 1]]) && !isset($ctx->bannedChars[$chars[$i + 1]])) {
+                    $curChar = $chars[++$i];
+                    $run .= $curChar;
+                }
+                $ctx->original_address .= $run;
+                if (self::STATE_SKIP_AHEAD === $ctx->state) {
+                    continue;
+                }
+                if (self::STATE_LOCAL_PART === $ctx->subState) {
+                    $ctx->local_part_parsed .= $run;
+                } elseif (self::STATE_DOMAIN === $ctx->subState) {
+                    $ctx->domain .= $run;
+                } else {
+                    $ctx->address_temp .= $run;
+                }
+
+                continue;
+            }
+
             if ($malformed && self::STATE_SKIP_AHEAD !== $ctx->state && $curChar > "\x7f" && 1 === strlen($curChar)) {
                 // RFC 3629 §3 / RFC 6532 §3.1: not UTF-8.
                 $ctx->original_address .= $curChar;
@@ -669,7 +708,7 @@ class Parse
             // follow it — atext or a second quote directly abutting it is invalid.
             // Before '<' the words may be a display name (§3.2.5 1*word), so the
             // verdict waits for '@'.
-            if ('"' === $curChar || $curChar > "\x7f" || preg_match('/[A-Za-z0-9_\-!#$%&\'*+\/=?^`{|}~]/', $curChar)) {
+            if ('"' === $curChar || $curChar > "\x7f" || isset(self::ATEXT[$curChar])) {
                 $ctx->atext_after_quote = true;
                 if (self::STATE_START !== $ctx->subState) {
                     $this->rejectAtextAfterQuote($ctx);
@@ -679,11 +718,15 @@ class Parse
 
         if ($ctx->comment_after_local_atext) {
             $ctx->comment_after_local_atext = false;
+            if (self::STATE_START === $ctx->subState && '<' !== $curChar && !isset(self::WHITESPACE[$curChar])) {
+                // In a phrase the comment separates two words.
+                $ctx->temp_gaps[strlen($ctx->address_temp) + strlen($ctx->quote_temp)] = true;
+            }
             // atext or a second quoted-string resuming the word after a comment.
             // Defer the verdict: it is only an error if this turns out to be an
             // addr-spec local part (resolved at '@'); in a display-name phrase
             // "word CFWS word" is legal and is cleared at '<'.
-            if ('"' === $curChar || $curChar > "\x7f" || preg_match('/[A-Za-z0-9_\-!#$%&\'*+\/=?^`{|}~]/', $curChar)) {
+            if ('"' === $curChar || $curChar > "\x7f" || isset(self::ATEXT[$curChar])) {
                 $ctx->local_atom_split_by_comment = true;
             }
         }
@@ -692,7 +735,7 @@ class Parse
             $ctx->comment_after_domain_atext = false;
             // RFC 5322 §3.2.3: CFWS surrounds an atom, never splits it. Joining the
             // halves would name another domain (`a@goo(c)gle.com`).
-            if ($curChar > "\x7f" || preg_match('/[A-Za-z0-9_\-!#$%&\'*+\/=?^`{|}~]/', $curChar)) {
+            if ($curChar > "\x7f" || isset(self::ATEXT[$curChar])) {
                 $ctx->invalid = true;
                 $ctx->invalid_reason = 'A comment cannot appear between characters of a domain label';
                 $ctx->invalid_reason_code = Err::AtextAfterComment;
@@ -729,6 +772,40 @@ class Parse
                     $ctx->invalid_reason = 'Separator not permitted - only one email address allowed';
                     $ctx->invalid_reason_code = Err::SeparatorNotPermitted;
                 }
+            }
+        } elseif (isset(self::ATEXT[$curChar])) {
+            $ctx->local_after_dot = false;
+            // atext (RFC 5322 §3.2.3) — the per-character hot path; inlined to keep
+            // one call per character. Appends to the local-part, display name,
+            // domain or pending word per the sub-state.
+            if (isset($ctx->bannedChars[$curChar])) {
+                $ctx->invalid = true;
+                $ctx->invalid_reason = "This character is not allowed in email addresses submitted (please put in quotes if needed): '{$curChar}'";
+                $ctx->invalid_reason_code = Err::CharacterNotAllowed;
+            } elseif (('/' == $curChar || '|' == $curChar) &&
+            $ctx->local_part_parsed === '' && $ctx->address_temp === '' && !$ctx->local_part_quoted &&
+            (self::STATE_LOCAL_PART == $ctx->subState || (self::STATE_START == $ctx->subState && !$ctx->name_has_word))) {
+                $ctx->invalid = true;
+                $ctx->invalid_reason = "This character is not allowed at the beginning of an email address (please put in quotes if needed): '{$curChar}'";
+                $ctx->invalid_reason_code = Err::InvalidCharacterAtStart;
+            } elseif (self::STATE_LOCAL_PART == $ctx->subState) {
+                // Legitimate character - Determine where to append based on the current 'substate'
+
+                if ($ctx->quote_temp !== '') {
+                    $ctx->local_part_parsed .= $ctx->quote_temp;
+                    $ctx->quote_temp = '';
+                    $ctx->local_part_quoted = true;
+                }
+                $ctx->local_part_parsed .= $curChar;
+            } elseif (self::STATE_DOMAIN == $ctx->subState) {
+                $ctx->domain .= $curChar;
+            } else {
+                if ($ctx->quote_temp !== '') {
+                    $ctx->address_temp .= $ctx->quote_temp;
+                    $ctx->address_temp_quoted = true;
+                    $ctx->quote_temp = '';
+                }
+                $ctx->address_temp .= $curChar;
             }
         } elseif (isset($ctx->allowedWhitespace[$curChar])) {
             if ($this->handleAddressWhitespace($ctx, $curChar, $i)) {
@@ -872,40 +949,6 @@ class Parse
                 $ctx->invalid = true;
                 $ctx->invalid_reason = 'Stray period found in email address.  If the period is part of a person\'s name, it must appear in double quotes - e.g. "John Q. Public". Otherwise, an email address shouldn\'t begin with a period.';
                 $ctx->invalid_reason_code = Err::StrayPeriod;
-            }
-        } elseif (preg_match('/[A-Za-z0-9_\-!#$%&\'*+\/=?^`{|}~]/', $curChar)) {
-            $ctx->local_after_dot = false;
-            // atext (RFC 5322 §3.2.3) — the per-character hot path; inlined to keep
-            // one call per character. Appends to the local-part, display name,
-            // domain or pending word per the sub-state.
-            if (isset($ctx->bannedChars[$curChar])) {
-                $ctx->invalid = true;
-                $ctx->invalid_reason = "This character is not allowed in email addresses submitted (please put in quotes if needed): '{$curChar}'";
-                $ctx->invalid_reason_code = Err::CharacterNotAllowed;
-            } elseif (('/' == $curChar || '|' == $curChar) &&
-            $ctx->local_part_parsed === '' && $ctx->address_temp === '' && !$ctx->local_part_quoted &&
-            (self::STATE_LOCAL_PART == $ctx->subState || (self::STATE_START == $ctx->subState && !$ctx->name_has_word))) {
-                $ctx->invalid = true;
-                $ctx->invalid_reason = "This character is not allowed at the beginning of an email address (please put in quotes if needed): '{$curChar}'";
-                $ctx->invalid_reason_code = Err::InvalidCharacterAtStart;
-            } elseif (self::STATE_LOCAL_PART == $ctx->subState) {
-                // Legitimate character - Determine where to append based on the current 'substate'
-
-                if ($ctx->quote_temp !== '') {
-                    $ctx->local_part_parsed .= $ctx->quote_temp;
-                    $ctx->quote_temp = '';
-                    $ctx->local_part_quoted = true;
-                }
-                $ctx->local_part_parsed .= $curChar;
-            } elseif (self::STATE_DOMAIN == $ctx->subState) {
-                $ctx->domain .= $curChar;
-            } else {
-                if ($ctx->quote_temp !== '') {
-                    $ctx->address_temp .= $ctx->quote_temp;
-                    $ctx->address_temp_quoted = true;
-                    $ctx->quote_temp = '';
-                }
-                $ctx->address_temp .= $curChar;
             }
         } else {
             $this->handleAddressNonAtext($ctx, $curChar);
@@ -1228,7 +1271,9 @@ class Parse
             $isUtf8 = $this->isUtf8Char($curChar);
             if ($ctx->subState === self::STATE_START) {
                 $ctx->name_has_non_atext = true;
-                if ("\r" === $curChar || "\n" === $curChar || ($ctx->options->rejectC0Controls && ($curChar < ' ' || "\x7f" === $curChar))) {
+                if ($isUtf8) {
+                    // Neither a control nor a backslash.
+                } elseif ("\r" === $curChar || "\n" === $curChar || ($ctx->options->rejectC0Controls && ($curChar < ' ' || "\x7f" === $curChar))) {
                     $ctx->name_has_control = true;
                 }
                 if ('\\' === $curChar) {
@@ -1413,10 +1458,6 @@ class Parse
                     && ('' !== $ctx->address_temp || '' !== $ctx->local_part_parsed || $ctx->local_part_quoted)) {
                     // `a.(c)b` splits no atom (§4.4: CFWS around each word).
                     $ctx->comment_after_local_atext = !$ctx->local_after_dot;
-                    if (self::STATE_START === $ctx->subState) {
-                        // In a phrase the comment separates two words.
-                        $ctx->temp_gaps[strlen($ctx->address_temp) + strlen($ctx->quote_temp)] = true;
-                    }
                 } elseif (self::STATE_DOMAIN === $ctx->subState && '' !== $ctx->domain && !str_ends_with($ctx->domain, '.')) {
                     $ctx->comment_after_domain_atext = true;
                 }
@@ -1449,13 +1490,40 @@ class Parse
         // §3.2.5); join them in order so none of it leaks into the local part.
         $word = $ctx->address_temp . $ctx->quote_temp;
         $quoted = $ctx->local_part_quoted || $ctx->address_temp_quoted;
-        if ($word !== '' || $quoted) {
-            $ctx->name_has_word = true;
-            $ctx->name_has_quoted = $ctx->name_has_quoted || $quoted;
-            $ctx->name_quoted = $quoted;
+        if ($word === '' && !$quoted) {
+            return;
+        }
+        $ctx->name_has_word = true;
+        $ctx->name_has_quoted = $ctx->name_has_quoted || $quoted;
+        $ctx->name_quoted = $quoted;
+
+        if ($ctx->address_temp_period > 0) {
+            $ctx->invalid = true;
+            $ctx->invalid_reason = 'Periods within the display name of an email address must appear in quotes, such as "John Q. Public" <john@qpublic.com> according to RFC 5322';
+            $ctx->invalid_reason_code = Err::UnquotedPeriodInDisplayName;
         }
 
-        // Append piecewise: a space where a comment stood between words, and the
+        if ($ctx->temp_gaps === [] && $ctx->temp_backslashes === []) {
+            $ctx->name_parsed .= $word;
+        } else {
+            $this->appendNameWord($ctx, $word);
+        }
+
+        $ctx->address_temp = '';
+        $ctx->quote_temp = '';
+        $ctx->address_temp_quoted = false;
+        $ctx->local_part_quoted = false;
+        $ctx->atext_after_quote = false;
+        $ctx->atom_before_quote = false;
+        $ctx->local_leading_dot = false;
+        $ctx->local_mixed_words = false;
+        $ctx->local_after_dot = false;
+    }
+
+    /** Appends a word that holds comments or unquoted backslashes to the name. */
+    private function appendNameWord(ParseContext $ctx, string $word): void
+    {
+        // Piecewise: a space where a comment stood between words, and the
         // position of each unquoted backslash (see displayName()).
         $from = 0;
         foreach ([...array_keys($ctx->temp_gaps), strlen($word)] as $to) {
@@ -1470,24 +1538,8 @@ class Parse
             }
             $from = $to;
         }
-
-        if ($ctx->address_temp_period > 0) {
-            $ctx->invalid = true;
-            $ctx->invalid_reason = 'Periods within the display name of an email address must appear in quotes, such as "John Q. Public" <john@qpublic.com> according to RFC 5322';
-            $ctx->invalid_reason_code = Err::UnquotedPeriodInDisplayName;
-        }
-
-        $ctx->address_temp = '';
-        $ctx->quote_temp = '';
         $ctx->temp_gaps = [];
         $ctx->temp_backslashes = [];
-        $ctx->address_temp_quoted = false;
-        $ctx->local_part_quoted = false;
-        $ctx->atext_after_quote = false;
-        $ctx->atom_before_quote = false;
-        $ctx->local_leading_dot = false;
-        $ctx->local_mixed_words = false;
-        $ctx->local_after_dot = false;
     }
 
     /**
@@ -1497,6 +1549,9 @@ class Parse
      */
     private function finishDisplayName(ParseContext $ctx): void
     {
+        if ($ctx->name_parsed === '') {
+            return;
+        }
         $name = rtrim($ctx->name_parsed);
         if ($ctx->name_has_quoted && !$ctx->name_quoted) {
             $ctx->name_quoted = !preg_match('#^[A-Za-z0-9!\#$%&\'*+\-/=?^_`{|}~ \t]*$#D', $name);
@@ -1539,7 +1594,9 @@ class Parse
                 $ctx->domain = substr($ctx->domain, 0, -1);
             }
             // Checked on the mapped form: IDNA turns full-width digits and dots into ASCII.
-            $quad = $ctx->options->allowUtf8Domain ? (string) $this->normalizeDomainAscii($ctx->domain) : $ctx->domain;
+            $mapped = $ctx->domain;
+            $domainAscii = $ctx->options->allowUtf8Domain ? $this->normalizeDomainAscii($mapped) : $mapped;
+            $quad = (string) $domainAscii;
             if (preg_match('/^\d+\.\d+\.\d+\.\d+$/D', $quad)) {
                 $ctx->ip = $quad;
                 $ctx->domain = '';
@@ -1608,7 +1665,9 @@ class Parse
                     }
                 }
 
-                $domainAscii = $this->normalizeDomainAscii($ctx->domain);
+                if ($ctx->domain !== $mapped) {
+                    $domainAscii = $this->normalizeDomainAscii($ctx->domain);
+                }
                 if ($domainAscii === null) {
                     $ctx->invalid = true;
                     $ctx->invalid_reason = "Can't convert domain {$ctx->domain} to punycode";
