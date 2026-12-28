@@ -310,7 +310,7 @@ final class ParseContext
 
     /**
      * @var bool
-     * Where skip-ahead stands: inside a quoted-string, comment or domain literal.
+     * Where skip-ahead stands: inside a quoted-string, comment or domain literal. Set by enterSkipAhead().
      */
     public $skip_quote = false;
 
@@ -344,9 +344,9 @@ final class ParseContext
     public function __construct(int $state, int $subState)
     {
         // Requiring the initial states makes an un-initialized context
-        // unrepresentable: every instance is reset before its first use, so no
-        // caller can start parsing from the misleading zero-value field defaults.
-        $this->resetAddress($state, $subState);
+        // unrepresentable. The accumulator defaults are their reset values.
+        $this->state = $state;
+        $this->subState = $subState;
     }
 
     /**
@@ -406,10 +406,6 @@ final class ParseContext
         $this->atext_after_quote = false;
         $this->quote_escaped = false;
         $this->route_in_literal = false;
-        $this->skip_quote = false;
-        $this->skip_literal = false;
-        $this->skip_comment_level = 0;
-        $this->skip_escaped = false;
         $this->obs_route = '';
     }
 }
