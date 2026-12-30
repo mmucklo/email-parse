@@ -104,6 +104,12 @@ class ParseOptions
      * @var bool
      * @readonly
      */
+    public $separatorEndsDomainLiteral;
+
+    /**
+     * @var bool
+     * @readonly
+     */
     public $strictIdna;
 
     /**
@@ -197,6 +203,7 @@ class ParseOptions
      * @param bool              $allowObsRoute             Accept RFC 5322 §4.4 obs-route source-route prefix inside angle-addr (e.g. `<@host1,@host2:user@host3>`); the route is captured and the real addr-spec is used ("accept and discard" per spec).
      * @param ?\Closure         $localPartNormalizer       Optional callback `fn(string $localPart, string $domain): string` invoked after local-part validation succeeds. The returned string replaces `local_part_parsed` in the output (and is re-quoted if needed). Typical uses: Gmail dot-insensitivity, `+tag` plus-addressing.
      * @param bool              $allowNameWithoutAngleAddr Accept a display name with no angle-addr (`John j@x.com`). RFC 5322 §3.4 name-addr requires `<…>`.
+     * @param bool              $separatorEndsDomainLiteral After an error in a list, let a separator inside `[…]` end the bad entry. RFC 5322 §3.4.1 makes it content, so it is off in every preset.
      */
     public function __construct(
         array $bannedChars = [],
@@ -226,7 +233,8 @@ class ParseOptions
         bool $rejectTrailingDot = false,
         bool $detectConfusableDomain = false,
         ?\Closure $localPartNormalizer = null,
-        bool $allowNameWithoutAngleAddr = true
+        bool $allowNameWithoutAngleAddr = true,
+        bool $separatorEndsDomainLiteral = false
     ) {
         $this->allowUtf8LocalPart = $allowUtf8LocalPart;
         $this->allowObsLocalPart = $allowObsLocalPart;
@@ -251,6 +259,7 @@ class ParseOptions
         $this->detectConfusableDomain = $detectConfusableDomain;
         $this->localPartNormalizer = $localPartNormalizer;
         $this->allowNameWithoutAngleAddr = $allowNameWithoutAngleAddr;
+        $this->separatorEndsDomainLiteral = $separatorEndsDomainLiteral;
         foreach ($bannedChars as $char) {
             $this->bannedChars[$char] = true;
         }
@@ -550,6 +559,14 @@ class ParseOptions
     }
 
     /**
+     * @param bool $value
+     */
+    public function withSeparatorEndsDomainLiteral($value): self
+    {
+        return $this->cloneWith(['separatorEndsDomainLiteral' => $value]);
+    }
+
+    /**
      * Supply a local-part normalizer callback, or `null` to clear any current one.
      *
      * The callback is invoked after local-part validation succeeds with
@@ -615,7 +632,8 @@ class ParseOptions
             array_key_exists('localPartNormalizer', $overrides)
                 ? $overrides['localPartNormalizer']
                 : $this->localPartNormalizer,
-            $get('allowNameWithoutAngleAddr', $this->allowNameWithoutAngleAddr)
+            $get('allowNameWithoutAngleAddr', $this->allowNameWithoutAngleAddr),
+            $get('separatorEndsDomainLiteral', $this->separatorEndsDomainLiteral)
         );
     }
 

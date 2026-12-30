@@ -180,6 +180,7 @@ $parser = new Parse(null, $options);
 | `applyNfcNormalization` | `false` | Apply NFC Unicode normalization (RFC 6532 §3.1) |
 | `validateDisplayNamePhrase` | `false` | Enforce RFC 5322 §3.2.5 phrase syntax on unquoted display names |
 | `allowNameWithoutAngleAddr` | `true` | Accept a display name with no angle brackets (`John j@example.com`); RFC 5322 §3.4 requires `<…>`. `false` in `rfc5321()`, `rfc5322()`, `rfc6531()` (v3.10+) |
+| `separatorEndsDomainLiteral` | `false` | When a list entry is already invalid, let a separator inside `[…]` end it. RFC 5322 §3.4.1 makes it part of the literal, so by default `a@b@[1,x@y.com,2]` is one invalid entry; with `true`, `x@y.com` is returned (v3.10+) |
 | `strictIdna` | `false` | Apply full IDNA2008 conformance on U-label domains (RFC 5891/5892/5893) |
 | `allowObsRoute` | `false` | Accept RFC 5322 §4.4 obs-route source-routes like `<@host1,@host2:user@host3>` |
 | `localPartNormalizer` | `null` | `?callable(string $local, string $domain): string` — domain-specific canonicalization hook (v3.3+); set via `withLocalPartNormalizer()` |
