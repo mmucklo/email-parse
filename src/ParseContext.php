@@ -258,6 +258,13 @@ final class ParseContext
     public $name_has_word = false;
 
     /**
+     * A bare CR or LF and a comment follow the name so far.
+     *
+     * @var bool
+     */
+    public $name_line_break = false;
+
+    /**
      * @var bool
      * Some display-name word is quoted; name_quoted describes the last one.
      */
@@ -404,6 +411,7 @@ final class ParseContext
         $this->local_after_dot = false;
         $this->comment_after_domain_atext = false;
         $this->name_has_word = false;
+        $this->name_line_break = false;
         $this->name_has_quoted = false;
         $this->name_has_non_atext = false;
         $this->name_has_control = false;
