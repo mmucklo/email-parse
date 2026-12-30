@@ -1473,7 +1473,7 @@ class Parse
             $ctx->state = self::STATE_ADDRESS;
             $ctx->subState = self::STATE_LOCAL_PART;
             if (!preg_match(self::OBS_DOMAIN_LIST, $ctx->obs_route)
-                || (!$ctx->options->allowUtf8Domain && preg_match('/[\x80-\xFF]/', (string) preg_replace('/\((?:[^()\\\\]|\\\\.|(?R))*+\)/s', '', $ctx->obs_route)))
+                || (!$ctx->options->allowUtf8Domain && preg_match('/[\x80-\xFF]/', (string) preg_replace('/(\[[^\]]*+\])|(\((?:[^()\\\\]|\\\\.|(?2))*+\))/s', '$1', $ctx->obs_route)))
                 || (!$ctx->allowFolding && strpbrk($ctx->obs_route, "\r\n") !== false)) {
                 $ctx->invalid = true;
                 $ctx->invalid_reason = "Invalid source route: '{$ctx->obs_route}'";

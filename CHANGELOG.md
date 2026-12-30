@@ -42,6 +42,7 @@ Wrong or missing addresses:
 - **An unclosed source route swallowed the list.** With `allowObsRoute`, `<@x, a@b.com, c@d.com` was one invalid entry; the valid addresses after it are now returned (RFC 5322 §4.4).
 - **A fold before the `.` of an obsolete local part ended it**, so `john\r\n .smith@example.com` was read as the name `john` and the address `.smith@example.com` (RFC 5322 §4.4).
 - **A bare CR or LF in a display name was accepted when a comment followed it** (`a\n(c)b <x@y.com>`); it is now `InvalidDisplayNamePhrase`, as without the comment (RFC 5322 §2.2).
+- **A source route could carry a UTF-8 domain with `allowUtf8Domain = false`** when domain literals holding `(` and `)` stood around it: `<@[(],@é,@[)]:a@b.co>`.
 - **An IPv6 literal ending in an IPv4 address** was refused on PHP 8.2+ even when global: `[IPv6:2607:f8b0::1.2.3.4]` (RFC 5321 §4.1.3).
 - **`address` and `canonical()` dropped quotes the parser needs**: around a leading `/` or `|`, and in `address` around a leading space or a banned character in the name. `canonical()` no longer adds quotes that push an address past 254 octets.
 - **Folded headers were misread in lists.** `"a\r\n evil@y.co b" <c@d.co>` returned `evil@y.co` and lost `c@d.co`. CRLF before a space or tab is now removed in quoted strings, comments and names (RFC 5322 §2.2.3).
