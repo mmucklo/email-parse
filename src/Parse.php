@@ -206,6 +206,11 @@ class Parse
      */
     private function validateIpGlobalRange(string $ip, int $ipType): bool
     {
+        // filter_var() judges an embedded IPv4 (RFC 5321 §4.1.3 IPv6v4-comp) by its spelling.
+        if (str_contains($ip, ':') && str_contains($ip, '.') && ($packed = inet_pton($ip)) !== false) {
+            $ip = implode(':', str_split(bin2hex($packed), 4));
+        }
+
         // PHP 8.2+ exposes FILTER_FLAG_GLOBAL_RANGE. Look it up via constant() so
         // static analyzers running against a PHP 8.1 baseline do not flag it as
         // an undefined reference.
@@ -490,7 +495,7 @@ class Parse
 
                     break;
                 case self::STATE_OBS_ROUTE:
-                    $this->handleStateObsRoute($ctx, $curChar);
+                    $this->handleStateObsRoute($ctx, $curChar, $i);
 
                     break;
                 case self::STATE_QUOTE:
@@ -612,12 +617,12 @@ class Parse
 
     /**
      * Whether the '[' before $i opens a domain-literal: "[" *([FWS] dtext) [FWS] "]",
-     * where dtext has no '[' or '\' (RFC 5322 §3.4.1). Its separators are content.
+     * where dtext has no '[' or '\' (RFC 5322 §3.4.1). Otherwise the '[' is a stray.
      */
     private function literalCloses(ParseContext $ctx, int $i): bool
     {
         if (!$ctx->multiple || $ctx->options->separatorEndsDomainLiteral) {
-            return false;
+            return true; // no lookahead needed
         }
         for (; $i < $ctx->len; ++$i) {
             switch ($ctx->chars[$i]) {
@@ -644,9 +649,8 @@ class Parse
         $ctx->skip_quote = self::STATE_QUOTE === $ctx->state || (self::STATE_ADDRESS === $ctx->state && '"' === $curChar)
             || ($inRoute && '"' === $curChar && 0 === $ctx->commentNestLevel && !$ctx->route_in_literal);
         $ctx->skip_comment_level = self::STATE_COMMENT === $ctx->state || $inRoute ? $ctx->commentNestLevel : 0;
-        $ctx->skip_literal = self::STATE_SQUARE_BRACKET === $ctx->state || ($inRoute && $ctx->route_in_literal)
-            || (self::STATE_ADDRESS === $ctx->state && '[' === $curChar);
-        $ctx->skip_literal_closes = $ctx->skip_literal && $this->literalCloses($ctx, $i + 1);
+        $ctx->skip_literal = (self::STATE_SQUARE_BRACKET === $ctx->state || ($inRoute && $ctx->route_in_literal)
+            || (self::STATE_ADDRESS === $ctx->state && '[' === $curChar)) && $this->literalCloses($ctx, $i + 1);
         $ctx->skip_escaped = false;
         $ctx->state = self::STATE_SKIP_AHEAD;
     }
@@ -683,9 +687,8 @@ class Parse
                 $ctx->skip_comment_level = 1;
             } elseif ('[' === $curChar || ']' === $curChar) {
                 // `"` and `(` are plain dtext in a domain literal (RFC 5322 §3.4.1).
-                $ctx->skip_literal = '[' === $curChar;
-                $ctx->skip_literal_closes = $ctx->skip_literal && $this->literalCloses($ctx, $i + 1);
-            } elseif ($ctx->multiple && !$ctx->skip_literal_closes && (isset($ctx->separators[$curChar])
+                $ctx->skip_literal = '[' === $curChar && $this->literalCloses($ctx, $i + 1);
+            } elseif ($ctx->multiple && (!$ctx->skip_literal || $ctx->options->separatorEndsDomainLiteral) && (isset($ctx->separators[$curChar])
                 || ($ctx->useWhitespaceAsSeparator && isset($ctx->allowedWhitespace[$curChar])))) {
                 $ctx->state = self::STATE_END_ADDRESS;
                 $end = $i;
@@ -1065,7 +1068,7 @@ class Parse
                 self::STATE_START === $ctx->subState
                 && '.' === $lookAheadChar
                 && $ctx->options->allowObsLocalPart
-                && (' ' === $curChar || "\t" === $curChar)
+                && (' ' === $curChar || "\t" === $curChar || $this->isFold($ctx, $i))
                 && ($ctx->address_temp !== '' || $ctx->local_part_quoted)
             ) {
                 // RFC 5322 §4.4 obs-local-part = word *("." word), CFWS around each word.
@@ -1375,15 +1378,60 @@ class Parse
     }
 
     /**
+     * Whether the source route open at $i reaches its ':' or '>' (RFC 5322 §4.4).
+     * A '<' or '"' outside comments and literals cannot be part of it.
+     */
+    private function routeCloses(ParseContext $ctx, int $i): bool
+    {
+        $depth = 0;
+        $literal = false;
+        for (; $i < $ctx->len; ++$i) {
+            $c = $ctx->chars[$i];
+            if ($literal) {
+                $literal = ']' !== $c;
+            } elseif ('(' === $c) {
+                ++$depth;
+            } elseif ($depth > 0) {
+                if ('\\' === $c) {
+                    ++$i;
+                } elseif (')' === $c) {
+                    --$depth;
+                }
+            } elseif ('[' === $c) {
+                $literal = true;
+            } elseif (':' === $c || '>' === $c) {
+                return true;
+            } elseif ('<' === $c || '"' === $c) {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * STATE_OBS_ROUTE (RFC 5322 §4.4): consume the `@host1,@host2:` source-route
      * prefix inside angle-addr. On `:` resume addr-spec parsing; an unterminated
      * route (`>` or end of input before `:`) is invalid.
      */
-    private function handleStateObsRoute(ParseContext $ctx, string $curChar): void
+    private function handleStateObsRoute(ParseContext $ctx, string $curChar, int $i): void
     {
-        $ctx->original_address .= $curChar;
         // ':' and '>' inside a comment or literal are content.
         $inner = $ctx->commentNestLevel > 0 || $ctx->route_in_literal;
+        if (!$inner && $ctx->multiple && (isset($ctx->separators[$curChar])
+            || ($ctx->useWhitespaceAsSeparator && isset($ctx->allowedWhitespace[$curChar])))) {
+            $ctx->route_closes ??= $this->routeCloses($ctx, $i);
+            if (!$ctx->route_closes) {
+                // Not an obs-route, so the separator is not part of one.
+                $ctx->invalid = true;
+                $ctx->invalid_reason = 'Incomplete obs-route: missing colon';
+                $ctx->invalid_reason_code = Err::IncompleteAddress;
+                $ctx->state = self::STATE_END_ADDRESS;
+
+                return;
+            }
+        }
+        $ctx->original_address .= $curChar;
         if ($ctx->comment_escaped) {
             $ctx->comment_escaped = false;
         } elseif ('\\' == $curChar && $ctx->commentNestLevel > 0) {
@@ -1620,7 +1668,10 @@ class Parse
         }
         $name = rtrim($ctx->name_parsed);
         if ($ctx->name_has_quoted && !$ctx->name_quoted) {
-            $ctx->name_quoted = !preg_match('#^[A-Za-z0-9!\#$%&\'*+\-/=?^_`{|}~ \t]*$#D', $name);
+            $ctx->name_quoted = !preg_match('#^(?![/| \t])[A-Za-z0-9!\#$%&\'*+\-/=?^_`{|}~ \t]*$#D', $name);
+            foreach (array_keys($ctx->bannedChars) as $char) {
+                $ctx->name_quoted = $ctx->name_quoted || str_contains($name, (string) $char);
+            }
         }
         if ($ctx->name_quoted) {
             // An unquoted backslash is literal; inside quotes it must be escaped.

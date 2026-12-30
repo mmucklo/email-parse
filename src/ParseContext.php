@@ -215,13 +215,13 @@ final class ParseContext
     /** Inside a domain literal of a source route. */
     public bool $route_in_literal = false;
 
+    /** Whether the source route reaches its end; null until a separator asks. */
+    public ?bool $route_closes = null;
+
     /** Where skip-ahead stands: inside a quoted-string, comment or domain literal. Set by enterSkipAhead(). */
     public bool $skip_quote = false;
 
     public bool $skip_literal = false;
-
-    /** That literal has its `]`, so separators in it are content. */
-    public bool $skip_literal_closes = false;
 
     public int $skip_comment_level = 0;
 
@@ -303,6 +303,7 @@ final class ParseContext
         $this->atext_after_quote = false;
         $this->quote_escaped = false;
         $this->route_in_literal = false;
+        $this->route_closes = null;
         $this->obs_route = '';
     }
 }
