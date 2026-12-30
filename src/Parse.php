@@ -400,7 +400,7 @@ class Parse implements LoggerAwareInterface
                 $ctx->invalid = true;
                 $ctx->invalidReason = 'Invalid UTF-8 encoding';
                 $ctx->invalidReasonCode = Err::InvalidUtf8Encoding;
-                $this->enterSkipAhead($ctx, $curChar);
+                $this->enterSkipAhead($ctx, $curChar, $i);
 
                 continue;
             }
@@ -475,7 +475,7 @@ class Parse implements LoggerAwareInterface
             // O(n^2). See the DoS regression benchmark.
             if ($ctx->invalid && ParserState::SKIP_AHEAD !== $ctx->state) {
                 $this->log('debug', "Email\\Parse->parse - invalid - {$ctx->invalidReason}\n\$ctx->originalAddress {$ctx->originalAddress}\n\$emails: {$emails}");
-                $this->enterSkipAhead($ctx, $curChar);
+                $this->enterSkipAhead($ctx, $curChar, $i);
             }
         }
 
@@ -550,8 +550,35 @@ class Parse implements LoggerAwareInterface
             && in_array($ctx->chars[$cr + 2] ?? '', [' ', "\t"], true);
     }
 
+    /**
+     * Whether the '[' before $i opens a domain-literal: "[" *([FWS] dtext) [FWS] "]",
+     * where dtext has no '[' or '\' (RFC 5322 §3.4.1). Its separators are content.
+     */
+    private function literalCloses(ParseContext $ctx, int $i): bool
+    {
+        if (!$ctx->multiple || $ctx->options->separatorEndsDomainLiteral) {
+            return false;
+        }
+        for (; $i < $ctx->len; ++$i) {
+            switch ($ctx->chars[$i]) {
+                case ']':
+                    return true;
+                case '[':
+                case '\\':
+                    return false;
+                case "\r":
+                case "\n":
+                    if (!$this->isFold($ctx, $i)) {
+                        return false;
+                    }
+            }
+        }
+
+        return false;
+    }
+
     /** Leave a bad address, remembering the quoted-string or comment the error sits in. */
-    private function enterSkipAhead(ParseContext $ctx, string $curChar): void
+    private function enterSkipAhead(ParseContext $ctx, string $curChar, int $i): void
     {
         $inRoute = ParserState::OBS_ROUTE === $ctx->state;
         $ctx->skipQuote = ParserState::QUOTE === $ctx->state || (ParserState::ADDRESS === $ctx->state && '"' === $curChar)
@@ -559,6 +586,7 @@ class Parse implements LoggerAwareInterface
         $ctx->skipCommentLevel = ParserState::COMMENT === $ctx->state || $inRoute ? $ctx->commentNestLevel : 0;
         $ctx->skipLiteral = ParserState::SQUARE_BRACKET === $ctx->state || ($inRoute && $ctx->routeInLiteral)
             || (ParserState::ADDRESS === $ctx->state && '[' === $curChar);
+        $ctx->skipLiteralCloses = $ctx->skipLiteral && $this->literalCloses($ctx, $i + 1);
         $ctx->skipEscaped = false;
         $ctx->state = ParserState::SKIP_AHEAD;
     }
@@ -596,7 +624,8 @@ class Parse implements LoggerAwareInterface
             } elseif ('[' === $curChar || ']' === $curChar) {
                 // `"` and `(` are plain dtext in a domain literal (RFC 5322 §3.4.1).
                 $ctx->skipLiteral = '[' === $curChar;
-            } elseif ($ctx->multiple && (isset($ctx->separators[$curChar])
+                $ctx->skipLiteralCloses = $ctx->skipLiteral && $this->literalCloses($ctx, $i + 1);
+            } elseif ($ctx->multiple && !$ctx->skipLiteralCloses && (isset($ctx->separators[$curChar])
                 || ($ctx->useWhitespaceAsSeparator && isset($ctx->allowedWhitespace[$curChar])))) {
                 $ctx->state = ParserState::END_ADDRESS;
                 $end = $i;

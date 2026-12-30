@@ -802,6 +802,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
             ['withRejectTrailingDot',          true,  'rejectTrailingDot'],
             ['withDetectConfusableDomain',     true,  'detectConfusableDomain'],
             ['withAllowNameWithoutAngleAddr',  false, 'allowNameWithoutAngleAddr'],
+            ['withSeparatorEndsDomainLiteral', true,  'separatorEndsDomainLiteral'],
             ['withUseWhitespaceAsSeparator',   false, null],
         ];
         foreach ($cases as [$method, $value, $property]) {
@@ -1174,6 +1175,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
                 'validateDisplayNamePhrase' => false,
                 'strictIdna' => false,
                 'allowNameWithoutAngleAddr' => false,
+                'separatorEndsDomainLiteral' => false,
                 'allowObsRoute' => false,
             ]],
             'rfc6531' => [ParseOptions::rfc6531(), [
@@ -1194,6 +1196,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
                 'validateDisplayNamePhrase' => false,
                 'strictIdna' => true,
                 'allowNameWithoutAngleAddr' => false,
+                'separatorEndsDomainLiteral' => false,
                 'allowObsRoute' => false,
             ]],
             'rfc5322' => [ParseOptions::rfc5322(), [
@@ -1214,6 +1217,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
                 'validateDisplayNamePhrase' => false,
                 'strictIdna' => false,
                 'allowNameWithoutAngleAddr' => false,
+                'separatorEndsDomainLiteral' => false,
                 'allowObsRoute' => true,
             ]],
             'rfc2822' => [ParseOptions::rfc2822(), [
@@ -1234,6 +1238,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
                 'validateDisplayNamePhrase' => false,
                 'strictIdna' => false,
                 'allowNameWithoutAngleAddr' => true,
+                'separatorEndsDomainLiteral' => false,
                 'allowObsRoute' => true,
             ]],
         ];
@@ -2426,6 +2431,36 @@ class ParseTest extends \PHPUnit\Framework\TestCase
                     }
                 }
                 $this->assertSame($expected, $valid, (string) json_encode($in, JSON_PARTIAL_OUTPUT_ON_ERROR));
+            }
+        }
+    }
+
+    /** RFC 5322 §3.4.1: a separator in a domain-literal is dtext; a '[' with no ']' opens none. */
+    public function testRecoveryKeepsDomainLiteralsWhole(): void
+    {
+        $cases = [ // list => [valid by default, valid with separatorEndsDomainLiteral]
+            'a@b@[1,evil@e.com,2], k@y.co' => [['k@y.co'], ['evil@e.com', 'k@y.co']],
+            'a@b@[1 evil@e.com 2] k@y.co' => [['k@y.co'], ['evil@e.com']],
+            "a@b@[1\r\n evil@e.com 2], k@y.co" => [['k@y.co'], ['evil@e.com', 'k@y.co']],
+            'x@@[1,(], k@y.co' => [['k@y.co'], []],
+            "a@[\xE9,evil@e.com,2], k@y.co" => [['k@y.co'], ['evil@e.com', 'k@y.co']],
+            // not a literal
+            'a@b@[1, k@y.co' => [['k@y.co'], ['k@y.co']],
+            "a@[\xE9, k@y.co" => [['k@y.co'], ['k@y.co']],
+            'a@b@[1, k@y.co, b@[8.8.8.8]' => [['k@y.co', 'b@[8.8.8.8]'], ['k@y.co', 'b@[8.8.8.8]']],
+            "a@b@[1\nk@y.co\n2]" => [['k@y.co'], ['k@y.co']],
+        ];
+        foreach ([ParseOptions::rfc5321(), ParseOptions::rfc5322(), ParseOptions::rfc6531(), ParseOptions::rfc2822(), new ParseOptions()] as $o) {
+            foreach ($cases as $in => $expected) {
+                foreach ($expected as $on => $want) {
+                    $valid = [];
+                    foreach ((new Parse(null, $o->withSeparatorEndsDomainLiteral((bool) $on)))->parseMultiple($in)->emailAddresses as $a) {
+                        if (!$a->invalid) {
+                            $valid[] = $a->simpleAddress;
+                        }
+                    }
+                    $this->assertSame($want, $valid, $on . ' ' . json_encode($in, JSON_PARTIAL_OUTPUT_ON_ERROR));
+                }
             }
         }
     }

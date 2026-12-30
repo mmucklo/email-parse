@@ -187,6 +187,9 @@ final class ParseContext
 
     public bool $skipLiteral = false;
 
+    /** That literal has its `]`, so separators in it are content. */
+    public bool $skipLiteralCloses = false;
+
     public int $skipCommentLevel = 0;
 
     public bool $skipEscaped = false;
