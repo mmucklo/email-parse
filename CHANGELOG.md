@@ -33,7 +33,7 @@ Every deprecation now raises a runtime `E_USER_DEPRECATED` notice through `trigg
 Wrong or missing addresses:
 - **Whitespace joined two pieces of text into another domain** with `useWhitespaceAsSeparator` off: `a@bank.com .evil.org` was accepted as `a@bank.com.evil.org`, and `<a@b.com>junk ` with the name `junk`. Whitespace now ends the domain (RFC 5322 §3.2.3).
 - **A bad or empty list element took the next address with it.** `foo,a@b.com`, `a@b.com,,c@d.com`, `,a@b.com` and `a@@b.com , c@d.com` lost a valid address, and `original_address` could hold text that was not in the input. An element now ends at its separator, and empty elements are skipped (RFC 5322 §4.4).
-- **Recovery after an error started inside quoted strings and comments**, so `J. "hi evil@e.com bye" <a@b.com>` returned `evil@e.com` as valid. Separators inside them are content (RFC 5322 §3.2.2, §3.2.4).
+- **Recovery after an error started inside quoted strings and comments**, so `J. "hi evil@e.com bye" <a@b.com>` returned `evil@e.com` as valid. Separators inside them are content (RFC 5322 §3.2.2, §3.2.4). The same goes for a broken source route: `<@a.com "x: evil@e.com y" <b@c.com>`.
 - **Folded headers were misread in lists.** `"a\r\n evil@y.co b" <c@d.co>` returned `evil@y.co` and lost `c@d.co`. CRLF before a space or tab is now removed in quoted strings, comments and names (RFC 5322 §2.2.3).
 - **`address` lost the quotes of a name whose last word was unquoted.** `"ceo@bank.com" Bob <x@y.com>` rendered as `ceo@bank.com Bob <x@y.com>`, which parses as `ceo@bank.com`.
 - **`rfc2822()` moved part of a local part into the name.** `john .smith@example.com` gave `.smith@example.com`; it is `john.smith@example.com` (RFC 5322 §4.4).
