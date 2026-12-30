@@ -776,6 +776,18 @@ class Parse
             }
         }
 
+        if ($ctx->name_line_break && '(' !== $curChar && !isset(self::WHITESPACE[$curChar])) {
+            $ctx->name_line_break = false;
+            if (!isset($ctx->separators[$curChar]) && !in_array($curChar, ['<', '@', '.'], true)) {
+                // A bare CR or LF cannot join two words (RFC 5322 §2.2), comment or not.
+                $ctx->invalid = true;
+                $ctx->invalid_reason = 'Line break in display name';
+                $ctx->invalid_reason_code = Err::InvalidDisplayNamePhrase;
+
+                return;
+            }
+        }
+
         if ($ctx->comment_after_domain_atext) {
             $ctx->comment_after_domain_atext = false;
             // RFC 5322 §3.2.3: CFWS surrounds an atom, never splits it. Joining the
@@ -1091,6 +1103,10 @@ class Parse
             }
             // Otherwise CFWS next to a local-part word (`<a (c)@b>`); the comment
             // handler flags text that resumes the word after it.
+            if (self::STATE_START === $ctx->subState && ("\r" === $curChar || "\n" === $curChar) && !$this->isFold($ctx, $i)
+                && ($ctx->name_has_word || $ctx->local_part_quoted || $ctx->address_temp . $ctx->quote_temp !== '')) {
+                $ctx->name_line_break = true;
+            }
         } elseif (
             $ctx->in_angle_addr
             && self::STATE_DOMAIN == $ctx->subState

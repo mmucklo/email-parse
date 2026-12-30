@@ -188,6 +188,9 @@ final class ParseContext
     /** A display-name word was read, even an empty one (`""`). */
     public bool $name_has_word = false;
 
+    /** A bare CR or LF and a comment follow the name so far. */
+    public bool $name_line_break = false;
+
     /** Some display-name word is quoted; name_quoted describes the last one. */
     public bool $name_has_quoted = false;
 
@@ -294,6 +297,7 @@ final class ParseContext
         $this->local_after_dot = false;
         $this->comment_after_domain_atext = false;
         $this->name_has_word = false;
+        $this->name_line_break = false;
         $this->name_has_quoted = false;
         $this->name_has_non_atext = false;
         $this->name_has_control = false;

@@ -2345,6 +2345,25 @@ class ParseTest extends \PHPUnit\Framework\TestCase
         }
     }
 
+    /** RFC 5322 §2.2: a bare CR or LF joins no two name words, with or without a comment between them. */
+    public function testLineBreakBeforeCommentInDisplayName(): void
+    {
+        foreach ([ParseOptions::rfc5321(), ParseOptions::rfc5322(), ParseOptions::rfc6531(), ParseOptions::rfc2822(), new ParseOptions()] as $o) {
+            $p = new Parse(null, $o->withTrimSingleAddressWhitespace(true));
+            foreach (["a\r(c)b<a@a.de>", "a\n(c)b<a@a.de>", "a(c)\r(d)b<a@a.de>", "a\r\n(c) b <a@a.de>", "\"a\"\n(c)\"b\"<a@a.de>", "a \n (c)b<a@a.de>"] as $in) {
+                foreach ([$p->parseMultiple($in)->emailAddresses[0], $p->parseSingle($in)] as $a) {
+                    $this->assertTrue($a->invalid, json_encode($in) ?: '');
+                    $this->assertSame('Line break in display name', $a->invalidReason);
+                }
+            }
+            // A fold, or a break that joins no words.
+            foreach (["a\r\n (c)b <a@a.de>" => 'a b', "a\n(c)<a@a.de>" => 'a', "\n(c)a <a@a.de>" => 'a', "a\n(c)@a.de" => ''] as $in => $name) {
+                $a = $p->parseMultiple($in)->emailAddresses[0];
+                $this->assertSame([false, $name, 'a@a.de'], [$a->invalid, $a->nameParsed, $a->simpleAddress], json_encode($in) ?: '');
+            }
+        }
+    }
+
     /** RFC 5322 §4.4 obs-local-part: a fold before the '.' is CFWS like any other. */
     public function testFoldBeforeObsLocalPartDot(): void
     {
