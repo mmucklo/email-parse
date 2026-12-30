@@ -2461,6 +2461,22 @@ class ParseTest extends \PHPUnit\Framework\TestCase
         }
     }
 
+    /** RFC 5322 §3.4.1: '(' in a route's domain-literal is dtext, so it hides no UTF-8 domain. */
+    public function testObsRouteUtf8CheckSeesPastLiterals(): void
+    {
+        foreach ([ParseOptions::rfc5322(), ParseOptions::rfc2822()] as $o) {
+            $ascii = new Parse(null, $o->withAllowUtf8Domain(false));
+            $utf8 = new Parse(null, $o->withAllowUtf8Domain(true));
+            foreach (['<@[(],@é,@[)]:a@b.co>', '<@é:a@b.co>', '<@x(é),@é:a@b.co>'] as $in) {
+                $this->assertSame(ParseErrorCode::DomainInvalid, $ascii->parseSingle($in)->invalidReasonCode, $in);
+                $this->assertFalse($utf8->parseSingle($in)->invalid, $in);
+            }
+            foreach (['<@x(é):a@b.co>', '<@x((é[)\\)),@[(]:a@b.co>'] as $in) {
+                $this->assertFalse($ascii->parseSingle($in)->invalid, $in);
+            }
+        }
+    }
+
     /** RFC 5322 §2.2: a bare CR or LF joins no two name words, with or without a comment between them. */
     public function testLineBreakBeforeCommentInDisplayName(): void
     {

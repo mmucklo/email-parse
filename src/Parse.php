@@ -1413,7 +1413,7 @@ class Parse implements LoggerAwareInterface
             $ctx->state = ParserState::ADDRESS;
             $ctx->subState = ParserState::LOCAL_PART;
             if (!preg_match(self::OBS_DOMAIN_LIST, $ctx->obsRoute)
-                || (!$ctx->options->allowUtf8Domain && preg_match('/[\x80-\xFF]/', (string) preg_replace('/\((?:[^()\\\\]|\\\\.|(?R))*+\)/s', '', $ctx->obsRoute)))
+                || (!$ctx->options->allowUtf8Domain && preg_match('/[\x80-\xFF]/', (string) preg_replace('/(\[[^\]]*+\])|(\((?:[^()\\\\]|\\\\.|(?2))*+\))/s', '$1', $ctx->obsRoute)))
                 || (!$ctx->allowFolding && strpbrk($ctx->obsRoute, "\r\n") !== false)) {
                 $ctx->invalid = true;
                 $ctx->invalidReason = "Invalid source route: '{$ctx->obsRoute}'";
