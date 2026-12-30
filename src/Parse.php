@@ -553,9 +553,12 @@ class Parse implements LoggerAwareInterface
     /** Leave a bad address, remembering the quoted-string or comment the error sits in. */
     private function enterSkipAhead(ParseContext $ctx, string $curChar): void
     {
-        $ctx->skipQuote = ParserState::QUOTE === $ctx->state || (ParserState::ADDRESS === $ctx->state && '"' === $curChar);
-        $ctx->skipCommentLevel = ParserState::COMMENT === $ctx->state ? $ctx->commentNestLevel : 0;
-        $ctx->skipLiteral = ParserState::SQUARE_BRACKET === $ctx->state || (ParserState::ADDRESS === $ctx->state && '[' === $curChar);
+        $inRoute = ParserState::OBS_ROUTE === $ctx->state;
+        $ctx->skipQuote = ParserState::QUOTE === $ctx->state || (ParserState::ADDRESS === $ctx->state && '"' === $curChar)
+            || ($inRoute && '"' === $curChar && 0 === $ctx->commentNestLevel && !$ctx->routeInLiteral);
+        $ctx->skipCommentLevel = ParserState::COMMENT === $ctx->state || $inRoute ? $ctx->commentNestLevel : 0;
+        $ctx->skipLiteral = ParserState::SQUARE_BRACKET === $ctx->state || ($inRoute && $ctx->routeInLiteral)
+            || (ParserState::ADDRESS === $ctx->state && '[' === $curChar);
         $ctx->skipEscaped = false;
         $ctx->state = ParserState::SKIP_AHEAD;
     }
@@ -1308,6 +1311,11 @@ class Parse implements LoggerAwareInterface
 
         if ($inner) {
             $ctx->obsRoute .= $curChar;
+        } elseif ('"' === $curChar) {
+            // RFC 5322 §4.4 obs-domain-list has no quoted-string.
+            $ctx->invalid = true;
+            $ctx->invalidReason = "Invalid source route: '{$ctx->obsRoute}\"'";
+            $ctx->invalidReasonCode = Err::DomainInvalid;
         } elseif (':' == $curChar) {
             $ctx->state = ParserState::ADDRESS;
             $ctx->subState = ParserState::LOCAL_PART;
