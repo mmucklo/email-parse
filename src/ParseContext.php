@@ -23,10 +23,17 @@ namespace Email;
  */
 final class ParseContext
 {
+    /** Non-ASCII that is not accepted as atext: separators, controls, format characters (ZWNJ/ZWJ excepted). */
+    public const UTF8_NOT_ATEXT = '/[^\x00-\x7F\p{L}\p{M}\p{N}\p{P}\p{S}\x{200C}\x{200D}]/u';
+
     // The per-parse input snapshot and hoisted config (chars, len, multiple,
     // emails, separators, bannedChars, useWhitespaceAsSeparator,
-    // allowedWhitespace) are immutable for the whole parse — they are declared as
+    // allowedWhitespace, allowFolding, options) are immutable for the whole
+    // parse — they are declared as
     // `public readonly` constructor-promoted properties (see __construct below).
+
+    /** Index just past the whitespace run last scanned. */
+    public int $whitespaceRunEnd = 0;
 
     // --- Loop control state (state/subState reset per address by parse()). ---
 
@@ -77,6 +84,22 @@ final class ParseContext
      */
     public bool $afterClosingQuote = false;
 
+    /**
+     * An atom directly precedes a quoted word (`a"b"`). Valid between phrase
+     * words (RFC 5322 §3.2.5, CFWS optional); invalid once '@' confirms a local
+     * part, where words join only with '.' (§3.4.1).
+     */
+    public bool $atomBeforeQuote = false;
+
+    /** A '.' opened a local part that contains a quoted word (`."a"@x`). */
+    public bool $localLeadingDot = false;
+
+    /**
+     * A quoted word is joined by '.' to another word (`"a".b`, `a."b"`): an
+     * obs-local-part only (RFC 5322 §4.4); RFC 5321 §4.1.2 has no such form.
+     */
+    public bool $localMixedWords = false;
+
     public string $quoteTemp = '';
 
     public string $addressTemp = '';
@@ -116,6 +139,58 @@ final class ParseContext
      */
     public bool $inAngleAddr = false;
 
+    /** True once `<` opened an angle-addr; unlike inAngleAddr, `>` keeps it. */
+    public bool $hadAngleAddr = false;
+
+    /**
+     * True while the last local-part token is a '.', across CFWS (`"a". @b`).
+     */
+    public bool $localAfterDot = false;
+
+    /**
+     * True just after a comment that followed a domain atom (`a@b(c)`).
+     */
+    public bool $commentAfterDomainAtext = false;
+
+    /** A display-name word was read, even an empty one (`""`). */
+    public bool $nameHasWord = false;
+
+    /** Some display-name word is quoted; nameQuoted describes the last one. */
+    public bool $nameHasQuoted = false;
+
+    /** A non-atext character was read outside quotes before '<' or '@'. */
+    public bool $nameHasNonAtext = false;
+
+    /** Such a character was a control. */
+    public bool $nameHasControl = false;
+
+    /** @var array<int, int> Offsets of unquoted backslashes in nameParsed. */
+    public array $nameBackslashes = [];
+
+    /** @var array<int, int> Offsets of unquoted backslashes in addressTemp. */
+    public array $tempBackslashes = [];
+
+    /** @var array<int, true> Offsets in the pending word where a comment stood. */
+    public array $tempGaps = [];
+
+    /** Text directly follows a quoted word (`"a"b`): invalid once '@' confirms a local part. */
+    public bool $atextAfterQuote = false;
+
+    /** The next character in a quoted-string is the target of a quoted-pair. */
+    public bool $quoteEscaped = false;
+
+    /** Inside a domain literal of a source route. */
+    public bool $routeInLiteral = false;
+
+    /** Where skip-ahead stands: inside a quoted-string, comment or domain literal. Set by enterSkipAhead(). */
+    public bool $skipQuote = false;
+
+    public bool $skipLiteral = false;
+
+    public int $skipCommentLevel = 0;
+
+    public bool $skipEscaped = false;
+
     /**
      * Accumulates the obs-route prefix (everything between `<` and the
      * terminating `:`) when ParseOptions::$allowObsRoute is true.
@@ -134,6 +209,8 @@ final class ParseContext
      * @param array<string, bool> $bannedChars              Banned characters, as a lookup map.
      * @param bool                $useWhitespaceAsSeparator Whether whitespace acts as an address separator.
      * @param array<string, bool> $allowedWhitespace        Insignificant (foldable/trimmable) whitespace, as a lookup map.
+     * @param bool                $allowFolding             Whether CRLF before WSP is a fold (RFC 5322 §2.2.3); not in strict single mode.
+     * @param ParseOptions        $options                  Configuration this parse runs with.
      */
     public function __construct(
         ParserState $state,
@@ -146,11 +223,14 @@ final class ParseContext
         public readonly array $bannedChars,
         public readonly bool $useWhitespaceAsSeparator,
         public readonly array $allowedWhitespace,
+        public readonly bool $allowFolding,
+        public readonly ParseOptions $options,
     ) {
         // Requiring the initial states + immutable snapshot makes an
-        // un-initialized context unrepresentable: config cannot be mutated by a
-        // handler, and every instance is reset before its first use.
-        $this->resetAddress($state, $subState);
+        // un-initialized context unrepresentable, and config cannot be mutated by
+        // a handler. The accumulator defaults are their reset values.
+        $this->state = $state;
+        $this->subState = $subState;
     }
 
     /**
@@ -184,6 +264,9 @@ final class ParseContext
         $this->nameQuoted = false;
         $this->addressTempQuoted = false;
         $this->afterClosingQuote = false;
+        $this->atomBeforeQuote = false;
+        $this->localLeadingDot = false;
+        $this->localMixedWords = false;
         $this->quoteTemp = '';
         $this->addressTemp = '';
         $this->addressTempPeriod = 0;
@@ -194,6 +277,19 @@ final class ParseContext
         $this->localAtomSplitByComment = false;
         $this->comments = [];
         $this->inAngleAddr = false;
+        $this->hadAngleAddr = false;
+        $this->localAfterDot = false;
+        $this->commentAfterDomainAtext = false;
+        $this->nameHasWord = false;
+        $this->nameHasQuoted = false;
+        $this->nameHasNonAtext = false;
+        $this->nameHasControl = false;
+        $this->nameBackslashes = [];
+        $this->tempBackslashes = [];
+        $this->tempGaps = [];
+        $this->atextAfterQuote = false;
+        $this->quoteEscaped = false;
+        $this->routeInLiteral = false;
         $this->obsRoute = '';
     }
 }

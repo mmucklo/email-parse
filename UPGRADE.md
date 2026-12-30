@@ -1,8 +1,8 @@
 # Upgrade Guide
 
-## v3.x → v4.0
+## v3.10 → v4.0
 
-v4.0 is a **breaking-modernization** release. Parsing behavior is unchanged — no changes to parsing logic, error codes, or the output shape — so a valid address parses identically. The breaks are all API-surface cleanup: the long-deprecated mutating setters are gone, `ParseOptions` config is now fully immutable, two internal methods became `private`, `setLogger()` follows PSR-3 `LoggerAwareInterface`, and the typed entry points no longer route through `parse()`. Several public methods are newly deprecated: they still work, but each one now **emits a runtime `E_USER_DEPRECATED` notice** when called (see *Deprecated* below), so a test suite that promotes deprecations to failures will flag them.
+v4.0 is a **breaking-modernization** release. Parsing behavior is the same as v3.10: no changes to parsing logic, error codes, or the output shape. **Coming from v3.9 or earlier, read [v3.9 → v3.10](#v39--v310) first**; that release changed what the parser accepts. The breaks are all API-surface cleanup: the long-deprecated mutating setters are gone, `ParseOptions` config is now fully immutable, two internal methods became `private`, `setLogger()` follows PSR-3 `LoggerAwareInterface`, and the typed entry points no longer route through `parse()`. The methods deprecated in v3.10 for removal in 5.0 still work and still raise their notice; the `ParseOptions` pass-through getters are newly deprecated (see *Deprecated* below).
 
 For most callers the upgrade is a mechanical find-and-replace. If you only ever call `parseSingle()` / `parseMultiple()` / `parseStream()` and configure options with the constructor or `withX()` builders, **no changes are required.**
 
@@ -151,6 +151,44 @@ These are implementation details behind `@internal` and do not affect callers: t
 ### Minimum Requirements (Unchanged)
 
 PHP **8.1+**, with the `mbstring` and `intl` extensions.
+
+## v3.9 → v3.10
+
+v3.10 fixes parser bugs and turns on runtime deprecation notices ahead of 4.0. Public signatures are unchanged.
+
+### Behavior changes
+
+- **The RFC presets reject a trailing root-label dot.** `rfc5321()`, `rfc5322()` and `rfc6531()` now reject `user@example.com.` (`TrailingDotNotAllowed`) instead of stripping the dot. To keep the old behavior: `ParseOptions::rfc5322()->withRejectTrailingDot(false)`. `new ParseOptions()` and `rfc2822()` are unchanged.
+- **`rfc5321()`, `rfc5322()` and `rfc2822()` reject U-label domains.** `allowUtf8Domain` was off in these presets but never enforced; `user@münchen.de` is now `Utf8NotAllowedInDomain`. Use `rfc6531()`, pass the A-label form (`xn--mnchen-3ya.de`), or `ParseOptions::rfc5322()->withAllowUtf8Domain(true)`. `allowQuotedString` and `allowDomainLiteral` are enforced too; both are on in every preset.
+- **A `>` with no `<` is rejected on every preset** (`a@example.com>` is `UnmatchedClosingAngle`).
+- **`rfc5321()` and `rfc6531()` reject a quoted word mixed with other words** (`"a".b@example.com` is `ObsLocalPartNotAllowed`). Quote the whole local part (`"a.b"@example.com`), or use `->withAllowObsLocalPart(true)` to accept it.
+- **`rfc5321()`, `rfc5322()` and `rfc6531()` reject a display name without angle brackets** (`John j@example.com` is `NameWithoutAngleAddr`). Write `John <j@example.com>`, or use `->withAllowNameWithoutAngleAddr(true)`. `new ParseOptions()` and `rfc2822()` are unchanged.
+- **A comment inside a domain label is rejected** (`user@goo(x)gle.com` is `AtextAfterComment`; it was read as `user@google.com`). Comments next to a dot, before or after the domain still parse, and `a@ (c)b.co` and `<a (c)@b.co>` now do too.
+- **Whitespace after a domain ends it, with `useWhitespaceAsSeparator: false` too.** `a@bank.com .evil.org` was read as `a@bank.com.evil.org`; it is now rejected.
+- **Lists recover differently after a bad entry.** `foo,a@b.com` gives two entries (it was one, `fooa@b.com`), and `a@b.com,,c@d.com` gives two valid addresses: an empty element is skipped. Separators inside a quoted string or comment no longer split a bad entry, so text from inside quotes is never returned as an address; in turn, an unclosed quote or comment in a bad entry takes the rest of the list with it, reported as one invalid entry. Input that produced no entry (`@b.com`, `John `) now gives an invalid one.
+- **A line break in a display name is rejected** (`InvalidDisplayNamePhrase`) on every preset, since it could inject a header line. In `parseMultiple()` / `parseStream()` a header fold (CRLF followed by a space or tab) is removed instead, in names, quoted strings and comments: `"John\r\n Doe" <j@x.com>` has the name `John Doe`.
+- **Input that is not valid UTF-8 is rejected** (`InvalidUtf8Encoding`) on every preset. Pass the real encoding as the second argument, or convert first.
+- **`address` and `name` are quoted when any word of the name was quoted** and the name needs it: `"Doe, J" Jr <a@b.com>` renders as `"Doe, J Jr" <a@b.com>`.
+- **`parseMultiple()->reason` is singular for one invalid address** (`Invalid email address`), and `parseMultiple(',')->success` is `false`.
+- **`rfc6531()` accepts all visible UTF-8 in local parts**, such as combining marks and emoji, and NFC-normalizes quoted local parts.
+- **Malformed inputs that were accepted are now rejected:** an unterminated angle-addr (`<a@example.com`), an atom directly before a quoted word in a local part (`a"b"@example.com`, which parsed as `ab@example.com`), and a leading or trailing dot next to a quoted word (`."x"@…`, `"x".@…` in the dot-atom presets).
+- **Outputs that were wrong are now correct:** `0@example.com` and other `"0"` components parse; `canonical()` no longer changes the mailbox for quoted-pairs; `Name <a."b c"@example.com>` keeps the `a.` word; `J"oe" <a@b.com>` yields the display name `Joe`.
+
+### Deprecations (runtime notices)
+
+Every item below now raises an `E_USER_DEPRECATED` notice. Run your test suite with deprecations visible (for example with `symfony/phpunit-bridge`); when it is clean, the code is ready for 4.0.
+
+| Deprecated | Replacement | Removed |
+|---|---|---|
+| `$o->setBannedChars($a)` (and the other six setters) | `$o = $o->withBannedChars($a)`; for the `setMax*Length()` setters, `withLengthLimits(new LengthLimits(...))` | 4.0 |
+| Overriding `validateLocalPart()` / `validateDomainName()` | `ParseOptions` rules or `withLocalPartNormalizer()` | 4.0 (become `private`) |
+| Overriding `parse()` | Pre-process input before calling the parser, or wrap the typed result | 4.0 (typed methods stop calling it) |
+| `$parser->setLogger($l)->…` | Two statements; `setLogger()` returns `void` in 4.0 | 4.0 |
+| `$parser->parse($s, $multiple)` | `parseSingle()` / `parseMultiple()` / `parseStream()`, plus `->toArray()` for the array | 5.0 |
+| `Parse::getInstance()` | `new Parse($logger, $options)` | 5.0 |
+| `$parser->setOptions($o)` | `new Parse($logger, $o)` | 5.0 |
+
+Notices from overrides are raised once per subclass, when it is first constructed. `parseSingle()`, `parseMultiple()` and `parseStream()` call `parse()` internally in 3.x, but that internal call does not raise the `parse()` notice.
 
 ## v3.2 → v3.3
 

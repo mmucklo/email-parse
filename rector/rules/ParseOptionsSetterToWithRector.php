@@ -23,6 +23,7 @@ use PhpParser\Node\Stmt\Function_;
 use PhpParser\NodeTraverser;
 use PhpParser\NodeVisitorAbstract;
 use PHPStan\Type\ObjectType;
+use Rector\Application\Provider\CurrentFileProvider;
 use Rector\NodeTypeResolver\Node\AttributeKey;
 use Rector\Rector\AbstractRector;
 use Symplify\RuleDocGenerator\ValueObject\CodeSample\CodeSample;
@@ -69,6 +70,11 @@ final class ParseOptionsSetterToWithRector extends AbstractRector
 
     /** File path the ownership pre-pass last ran for. */
     private ?string $taggedFile = null;
+
+    /** AbstractRector::$file is gone from newer 2.x releases; the provider exists in all of them. */
+    public function __construct(private readonly CurrentFileProvider $fileProvider)
+    {
+    }
 
     public function getRuleDefinition(): RuleDefinition
     {
@@ -132,11 +138,11 @@ final class ParseOptionsSetterToWithRector extends AbstractRector
      */
     private function tagOwnershipOnce(): void
     {
-        $path = $this->file->getFilePath();
-        if ($this->taggedFile === $path) {
+        $file = $this->fileProvider->getFile();
+        if ($file === null || $this->taggedFile === $file->getFilePath()) {
             return;
         }
-        $this->taggedFile = $path;
+        $this->taggedFile = $file->getFilePath();
 
         $rule = $this;
         $visitor = new class ($rule) extends NodeVisitorAbstract {
@@ -230,7 +236,7 @@ final class ParseOptionsSetterToWithRector extends AbstractRector
 
         $traverser = new NodeTraverser();
         $traverser->addVisitor($visitor);
-        $traverser->traverse($this->file->getNewStmts());
+        $traverser->traverse($file->getNewStmts());
     }
 
     /**

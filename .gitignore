@@ -24,3 +24,10 @@ infection-summary.log
 # phpbench local storage (machine-specific wall-clock times; not portable)
 .phpbench/
 scratchpad/
+
+# php-fuzzer working corpus and crash output (seeds and regressions are committed)
+fuzz/corpus/
+crash-*.txt
+minimized-*.txt
+__pycache__/
+formal/klee/dfa.h

@@ -33,10 +33,9 @@ below as a record; planned work follows.
 - **v3.0 → removed v4.0:** the `ParseOptions` mutating setters (`setBannedChars`, `setSeparators`, `setUseWhitespaceAsSeparator`, `setLengthLimits`, `setMaxLocalPartLength`, `setMaxTotalLength`, `setMaxDomainLabelLength`) were deprecated in v3.0 and are removed in v4.0. The state fields are `public readonly`; configure via the constructor or `withX()` builders.
 - **v3.0:** `LengthLimits` moved to readonly constructor promotion (getters/setters removed — see [UPGRADE.md](UPGRADE.md)).
 - **v3.9 → removed v4.0:** `protected Parse::validateLocalPart(array $emailAddress)` was deprecated in 3.9 and is removed in 4.0 (now a `private` `ParseContext`-based method). Validation is customized via `ParseOptions`.
-- **v4.0:** `Parse::parse()` (the polymorphic array API) marked `@deprecated` — kept as a working shim over the typed methods; removal targeted for v5.0.
-- **v4.0:** `Parse::getInstance()` (default-options singleton) marked `@deprecated` — use `new Parse($logger, $options)`; removal targeted for v5.0.
+- **v3.10:** runtime `E_USER_DEPRECATED` notices (`trigger_deprecation()`) for every deprecation. Newly deprecated: overriding `validateLocalPart()` / `validateDomainName()` / `parse()` (reported once per subclass; both validators are `private` in 4.0, and the typed methods no longer call `parse()`), and `parse()`, `getInstance()`, `setOptions()` (removal targeted for v5.0).
 - **v4.0:** `ParseOptions` pass-through getters (`getBannedChars`, `getSeparators`, `getUseWhitespaceAsSeparator`, `getLengthLimits`, `getAllowedWhitespace`) marked `@deprecated` — read the `public readonly` property instead; removal targeted for v5.0. (The `getMax*Length()` helpers stay — they read into `$lengthLimits`.)
-- **v4.0:** `Parse::setOptions()` marked `@deprecated` — pass options to the constructor; a parser's configuration should be immutable for the life of the instance. Removal targeted for v5.0. (`Parse::setLogger()` now returns `void` via `LoggerAwareInterface` — a 4.0 breaking change, not a deprecation.)
+- **v4.0:** `Parse::setLogger()` returns `void` via `LoggerAwareInterface`: a breaking change, not a deprecation.
 - `RfcMode` never shipped (existed only on a feature branch).
 
 ### Community & documentation
@@ -128,10 +127,10 @@ The highest-leverage post-4.0 work: it unlocks i18n, framework-native localizati
 
 ### v5.0 — planned
 
-- [ ] Remove the deprecated `parse()` method (deprecated in 4.0). `parseSingle()` / `parseMultiple()` / `parseStream()` are the entry points; the private `parseInternal()` core stays.
-- [ ] Remove the deprecated `Parse::getInstance()` singleton (deprecated in 4.0). Use `new Parse($logger, $options)`.
+- [ ] Remove the deprecated `parse()` method (deprecated in 3.10). `parseSingle()` / `parseMultiple()` / `parseStream()` are the entry points; the private `parseInternal()` core stays.
+- [ ] Remove the deprecated `Parse::getInstance()` singleton (deprecated in 3.10). Use `new Parse($logger, $options)`.
 - [ ] Remove the deprecated `ParseOptions` pass-through getters (deprecated in 4.0). Read the `public readonly` properties instead.
-- [ ] Remove the deprecated `Parse::setOptions()` (deprecated in 4.0) and make `Parse`'s `$options`/`$logger` `readonly` — a parser instance's configuration becomes immutable after construction, completing the immutability/DI direction begun in 4.0.
+- [ ] Remove the deprecated `Parse::setOptions()` (deprecated in 3.10) and make `Parse`'s `$options`/`$logger` `readonly` — a parser instance's configuration becomes immutable after construction, completing the immutability/DI direction begun in 4.0.
 
 _(RFC 6854 group syntax moved to 4.2/4.3 — it can be added additively, see above; only a structural redesign of `emailAddresses` would make it a 5.0 break.)_
 

@@ -29,6 +29,9 @@ enum ParseErrorCode: string
     /** Closing '>' encountered without a preceding domain. */
     case MissingDomainBeforeClosingAngle = 'missing_domain_before_closing_angle';
 
+    /** Closing '>' with no opening '<' (RFC 5322 §3.4 angle-addr). */
+    case UnmatchedClosingAngle = 'unmatched_closing_angle';
+
     /** Unescaped '"' appeared in a position where a quote is not allowed. */
     case MisplacedQuote = 'misplaced_quote';
 
@@ -124,6 +127,12 @@ enum ParseErrorCode: string
 
     // --- Quoted-string errors ---
 
+    /** Quoted-string local-part (RFC 5322 §3.2.4) when `allowQuotedString = false`. */
+    case QuotedStringNotAllowed = 'quoted_string_not_allowed';
+
+    /** Quoted word joined by '.' to another word (`"a".b`) when `validateQuotedContent` is on: RFC 5321 §4.1.2 has no such form. */
+    case ObsLocalPartNotAllowed = 'obs_local_part_not_allowed';
+
     /** Empty quoted local-part `""@domain` when rejected (RFC 5321 EID 5414). */
     case EmptyQuotedLocalPart = 'empty_quoted_local_part';
 
@@ -170,13 +179,19 @@ enum ParseErrorCode: string
     /** Domain invalid for an unknown reason (fallback). */
     case DomainInvalid = 'domain_invalid';
 
-    /** Trailing root-label dot present with rejectTrailingDot enabled (RFC 5321 §2.3.5). */
+    /** Trailing root-label dot present with rejectTrailingDot enabled (RFC 5321 §4.1.2 Domain has none). */
     case TrailingDotNotAllowed = 'trailing_dot_not_allowed';
+
+    /** U-label (non-ASCII) domain when `allowUtf8Domain = false` (RFC 5321 §4.1.2 Domain is ASCII). */
+    case Utf8NotAllowedInDomain = 'utf8_not_allowed_in_domain';
 
     /** Fully-qualified domain name required (RFC 5321 §2.3.5) but only one label found. */
     case FqdnRequired = 'fqdn_required';
 
     // --- IP-literal errors ---
+
+    /** Address-literal domain (RFC 5321 §4.1.3) when `allowDomainLiteral = false`. */
+    case DomainLiteralNotAllowed = 'domain_literal_not_allowed';
 
     /** IPv4 address-literal not in global range (rejects loopback, private, RFC 5736/5737). */
     case IpNotInGlobalRange = 'ip_not_in_global_range';
@@ -197,6 +212,9 @@ enum ParseErrorCode: string
     /** Unquoted display name contains characters outside atext + WSP (RFC 5322 §3.2.5 phrase). */
     case InvalidDisplayNamePhrase = 'invalid_display_name_phrase';
 
+    /** Display name with no angle-addr (RFC 5322 §3.4) when `allowNameWithoutAngleAddr = false`. */
+    case NameWithoutAngleAddr = 'name_without_angle_addr';
+
     /**
      * Classify this error by severity.
      *
@@ -204,7 +222,7 @@ enum ParseErrorCode: string
      * RFC 5322 / 5321 syntax rule — the address is not valid in any interpretation.
      *
      * Warning: the address is well-formed but was rejected by a configured
-     * validation rule (UTF-8 gating, FQDN requirement, IP range check, length
+     * validation rule (UTF-8 gating, quoted-string and domain-literal gating, bare display names, FQDN requirement, IP range check, length
      * limits, C0/C1 control policy, empty-quoted rejection, punycode conversion).
      * Callers may choose to accept Warning-level failures depending on context.
      */
@@ -212,6 +230,11 @@ enum ParseErrorCode: string
     {
         return match ($this) {
             self::Utf8NotAllowedInLocalPart,
+            self::Utf8NotAllowedInDomain,
+            self::QuotedStringNotAllowed,
+            self::ObsLocalPartNotAllowed,
+            self::NameWithoutAngleAddr,
+            self::DomainLiteralNotAllowed,
             self::C0ControlInLocalPart,
             self::C1ControlInLocalPart,
             self::C1ControlInQuotedString,

@@ -7,6 +7,7 @@ parameters:
         - src
         - tests
         - rector
+        - fuzz
     excludePaths:
         - tests/fixtures
         - vendor

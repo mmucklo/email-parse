@@ -39,7 +39,7 @@ class ParseOptions
      * @param bool              $allowUtf8LocalPart        Allow UTF-8 in local-part (RFC 6531 §3.3, 6532 §3.2).
      * @param bool              $allowObsLocalPart         Allow obs-local-part (RFC 5322 §4.4): leading/trailing/consecutive dots.
      * @param bool              $allowQuotedString         Allow quoted-string local-part (RFC 5322 §3.2.4, 5321 §4.1.2).
-     * @param bool              $validateQuotedContent     Validate qtext/quoted-pair rules in quoted strings.
+     * @param bool              $validateQuotedContent     Validate quoted strings by RFC 5321 §4.1.2: qtext/quoted-pair rules, and a quoted string must be the whole local part (`"a".b` is rejected unless allowObsLocalPart).
      * @param bool              $rejectEmptyQuotedLocalPart Reject `""@domain` (RFC 5321 EID 5414).
      * @param bool              $allowUtf8Domain           Allow U-label domains (RFC 6531 §3.3, 5890/5891).
      * @param bool              $allowDomainLiteral        Allow `[IP]` / `[IPv6:addr]` (RFC 5321 §4.1.3).
@@ -55,6 +55,7 @@ class ParseOptions
      * @param bool              $allowObsRoute             Accept RFC 5322 §4.4 obs-route source-route prefix inside angle-addr (e.g. `<@host1,@host2:user@host3>`); the route is captured and the real addr-spec is used ("accept and discard" per spec).
      * @param bool              $detectConfusableDomain    Flag mixed-script / confusable (homograph) domains via the intl Spoofchecker — e.g. `аpple.com` with a Cyrillic `а`. Security policy, not RFC validity: the address stays valid; the result carries `domainIsSuspicious = true`. Single-script international domains (e.g. `почта.рф`) are not flagged.
      * @param ?\Closure         $localPartNormalizer       Optional callback `fn(string $localPart, string $domain): string` invoked after local-part validation succeeds. The returned string replaces `local_part_parsed` in the output (and is re-quoted if needed). Typical uses: Gmail dot-insensitivity, `+tag` plus-addressing.
+     * @param bool              $allowNameWithoutAngleAddr Accept a display name with no angle-addr (`John j@x.com`). RFC 5322 §3.4 name-addr requires `<…>`.
      */
     public function __construct(
         array $bannedChars = [],
@@ -84,6 +85,7 @@ class ParseOptions
         public readonly bool $rejectTrailingDot = false,
         public readonly bool $detectConfusableDomain = false,
         public readonly ?\Closure $localPartNormalizer = null,
+        public readonly bool $allowNameWithoutAngleAddr = true,
     ) {
         // Build the character lookup maps once and assign to the readonly
         // properties (readonly forbids the incremental $this->x[$k] = ... writes).
@@ -145,6 +147,8 @@ class ParseOptions
             applyNfcNormalization: false,
             enforceLengthLimits: true,
             includeDomainAscii: false,
+            rejectTrailingDot: true,
+            allowNameWithoutAngleAddr: false,
         );
     }
 
@@ -173,6 +177,8 @@ class ParseOptions
             enforceLengthLimits: true,
             includeDomainAscii: true,
             strictIdna: true,
+            rejectTrailingDot: true,
+            allowNameWithoutAngleAddr: false,
         );
     }
 
@@ -204,6 +210,8 @@ class ParseOptions
             enforceLengthLimits: true,
             includeDomainAscii: false,
             allowObsRoute: true,
+            rejectTrailingDot: true,
+            allowNameWithoutAngleAddr: false,
         );
     }
 
@@ -380,6 +388,12 @@ class ParseOptions
         return $this->cloneWith(['allowObsRoute' => $value]);
     }
 
+    /** @psalm-api */
+    public function withAllowNameWithoutAngleAddr(bool $value): self
+    {
+        return $this->cloneWith(['allowNameWithoutAngleAddr' => $value]);
+    }
+
     /**
      * Supply a local-part normalizer callback, or `null` to clear any current one.
      *
@@ -443,6 +457,7 @@ class ParseOptions
             localPartNormalizer:        array_key_exists('localPartNormalizer', $overrides)
                 ? $overrides['localPartNormalizer']
                 : $this->localPartNormalizer,
+            allowNameWithoutAngleAddr:  $get('allowNameWithoutAngleAddr', $this->allowNameWithoutAngleAddr),
         );
     }
 

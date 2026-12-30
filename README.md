@@ -32,8 +32,7 @@ Usage:
 ```php
 use Email\Parse;
 
-// Typed value objects — parseSingle() / parseMultiple() / parseStream().
-// (The legacy array-returning parse() is deprecated; see "Other Examples" below.)
+// Typed value objects: parseSingle() / parseMultiple() / parseStream(). (The array-returning parse() is deprecated since v3.10; see "Other Examples" below.)
 $address = (new Parse())->parseSingle('john@example.com');
 echo $address->localPart;           // "john"
 echo $address->domain;              // "example.com"
@@ -171,11 +170,13 @@ $parser = new Parse(null, $options);
 | `allowDomainLiteral` | `true` | Allow address-literal form `[IP]` or `[IPv6:addr]` in domain (RFC 5321 §4.1.3) |
 | `requireFqdn` | `false` | Require at least two domain labels (RFC 5321 §2.3.5) |
 | `validateIpGlobalRange` | `true` | Validate IP addresses are in global range |
+| `rejectTrailingDot` | `false` | Reject a trailing root-label dot (`user@example.com.`); RFC 5321 §4.1.2 `Domain` has none. `true` in `rfc5321()`, `rfc5322()`, `rfc6531()` (v3.10+); otherwise stripped |
 | **Character Validation** | | |
 | `rejectC0Controls` | `false` | Reject C0 control characters U+0000-U+001F (RFC 5321) |
 | `rejectC1Controls` | `false` | Reject C1 control characters U+0080-U+009F (RFC 6530) |
 | `applyNfcNormalization` | `false` | Apply NFC Unicode normalization (RFC 6532 §3.1) |
 | `validateDisplayNamePhrase` | `false` | Enforce RFC 5322 §3.2.5 phrase syntax on unquoted display names |
+| `allowNameWithoutAngleAddr` | `true` | Accept a display name with no angle brackets (`John j@example.com`); RFC 5322 §3.4 requires `<…>`. `false` in `rfc5321()`, `rfc5322()`, `rfc6531()` (v3.10+) |
 | `strictIdna` | `false` | Apply full IDNA2008 conformance on U-label domains (RFC 5891/5892/5893) |
 | `allowObsRoute` | `false` | Accept RFC 5322 §4.4 obs-route source-routes like `<@host1,@host2:user@host3>` |
 | `localPartNormalizer` | `null` | `?callable(string $local, string $domain): string` — domain-specific canonicalization hook (v3.3+); set via `withLocalPartNormalizer()` |
@@ -318,6 +319,7 @@ $result = $parser->parseSingle('müller@münchen.de');
 ```php
 /**
  * function parse($emails, $multiple = true, $encoding = 'UTF-8')
+ * @deprecated 3.10 Use parseSingle(), parseMultiple() or parseStream(); ->toArray() on a result returns the shape below. Removed in 5.0.
  * @param string $emails List of Email addresses separated by configured separators (comma, semicolon, whitespace by default)
  * @param bool $multiple (optional, default: true) Whether to parse for multiple email addresses or not
  * @param string $encoding (optional, default: 'UTF-8') The encoding if not 'UTF-8'
@@ -364,7 +366,7 @@ $result = $parser->parseSingle('müller@münchen.de');
 Other Examples:
 ---------------
 
-New code uses `parseSingle()` / `parseMultiple()` (see Basic Usage) for typed value objects; call `->toArray()` on either result for the array form. The examples below illustrate the principal fields — see [`ParsedEmailAddress`](src/ParsedEmailAddress.php) for the complete, canonical set. (The old `parse()` method is deprecated and will be removed in 5.0.)
+New code uses `parseSingle()` / `parseMultiple()` (see Basic Usage) for typed value objects; call `->toArray()` on either result for the array form shown below. (`parse()` returns the same arrays, but is deprecated since v3.10 and removed in 5.0.)
 
 ```php
  $email = '"J Doe" <johndoe@xyz.com>';
