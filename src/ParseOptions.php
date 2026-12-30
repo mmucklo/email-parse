@@ -56,6 +56,7 @@ class ParseOptions
      * @param bool              $detectConfusableDomain    Flag mixed-script / confusable (homograph) domains via the intl Spoofchecker — e.g. `аpple.com` with a Cyrillic `а`. Security policy, not RFC validity: the address stays valid; the result carries `domainIsSuspicious = true`. Single-script international domains (e.g. `почта.рф`) are not flagged.
      * @param ?\Closure         $localPartNormalizer       Optional callback `fn(string $localPart, string $domain): string` invoked after local-part validation succeeds. The returned string replaces `local_part_parsed` in the output (and is re-quoted if needed). Typical uses: Gmail dot-insensitivity, `+tag` plus-addressing.
      * @param bool              $allowNameWithoutAngleAddr Accept a display name with no angle-addr (`John j@x.com`). RFC 5322 §3.4 name-addr requires `<…>`.
+     * @param bool              $separatorEndsDomainLiteral After an error in a list, let a separator inside `[…]` end the bad entry. RFC 5322 §3.4.1 makes it content, so it is off in every preset.
      */
     public function __construct(
         array $bannedChars = [],
@@ -86,6 +87,7 @@ class ParseOptions
         public readonly bool $detectConfusableDomain = false,
         public readonly ?\Closure $localPartNormalizer = null,
         public readonly bool $allowNameWithoutAngleAddr = true,
+        public readonly bool $separatorEndsDomainLiteral = false,
     ) {
         foreach ($bannedChars as $char) {
             $this->bannedChars[$char] = true;
@@ -379,6 +381,12 @@ class ParseOptions
         return $this->cloneWith(['allowNameWithoutAngleAddr' => $value]);
     }
 
+    /** @psalm-api */
+    public function withSeparatorEndsDomainLiteral(bool $value): self
+    {
+        return $this->cloneWith(['separatorEndsDomainLiteral' => $value]);
+    }
+
     /**
      * Supply a local-part normalizer callback, or `null` to clear any current one.
      *
@@ -443,6 +451,7 @@ class ParseOptions
                 ? $overrides['localPartNormalizer']
                 : $this->localPartNormalizer,
             allowNameWithoutAngleAddr:  $get('allowNameWithoutAngleAddr', $this->allowNameWithoutAngleAddr),
+            separatorEndsDomainLiteral: $get('separatorEndsDomainLiteral', $this->separatorEndsDomainLiteral),
         );
     }
 

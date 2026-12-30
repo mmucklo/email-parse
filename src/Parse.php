@@ -465,7 +465,7 @@ class Parse
                 $ctx->invalid = true;
                 $ctx->invalid_reason = 'Invalid UTF-8 encoding';
                 $ctx->invalid_reason_code = Err::InvalidUtf8Encoding;
-                $this->enterSkipAhead($ctx, $curChar);
+                $this->enterSkipAhead($ctx, $curChar, $i);
 
                 continue;
             }
@@ -535,7 +535,7 @@ class Parse
             // O(n^2). See the DoS regression benchmark.
             if ($ctx->invalid && self::STATE_SKIP_AHEAD !== $ctx->state) {
                 $this->log('debug', "Email\\Parse->parse - invalid - {$ctx->invalid_reason}\n\$ctx->original_address {$ctx->original_address}\n\$emails: {$emails}");
-                $this->enterSkipAhead($ctx, $curChar);
+                $this->enterSkipAhead($ctx, $curChar, $i);
             }
         }
 
@@ -610,8 +610,35 @@ class Parse
             && in_array($ctx->chars[$cr + 2] ?? '', [' ', "\t"], true);
     }
 
+    /**
+     * Whether the '[' before $i opens a domain-literal: "[" *([FWS] dtext) [FWS] "]",
+     * where dtext has no '[' or '\' (RFC 5322 §3.4.1). Its separators are content.
+     */
+    private function literalCloses(ParseContext $ctx, int $i): bool
+    {
+        if (!$ctx->multiple || $ctx->options->separatorEndsDomainLiteral) {
+            return false;
+        }
+        for (; $i < $ctx->len; ++$i) {
+            switch ($ctx->chars[$i]) {
+                case ']':
+                    return true;
+                case '[':
+                case '\\':
+                    return false;
+                case "\r":
+                case "\n":
+                    if (!$this->isFold($ctx, $i)) {
+                        return false;
+                    }
+            }
+        }
+
+        return false;
+    }
+
     /** Leave a bad address, remembering the quoted-string or comment the error sits in. */
-    private function enterSkipAhead(ParseContext $ctx, string $curChar): void
+    private function enterSkipAhead(ParseContext $ctx, string $curChar, int $i): void
     {
         $inRoute = self::STATE_OBS_ROUTE === $ctx->state;
         $ctx->skip_quote = self::STATE_QUOTE === $ctx->state || (self::STATE_ADDRESS === $ctx->state && '"' === $curChar)
@@ -619,6 +646,7 @@ class Parse
         $ctx->skip_comment_level = self::STATE_COMMENT === $ctx->state || $inRoute ? $ctx->commentNestLevel : 0;
         $ctx->skip_literal = self::STATE_SQUARE_BRACKET === $ctx->state || ($inRoute && $ctx->route_in_literal)
             || (self::STATE_ADDRESS === $ctx->state && '[' === $curChar);
+        $ctx->skip_literal_closes = $ctx->skip_literal && $this->literalCloses($ctx, $i + 1);
         $ctx->skip_escaped = false;
         $ctx->state = self::STATE_SKIP_AHEAD;
     }
@@ -656,7 +684,8 @@ class Parse
             } elseif ('[' === $curChar || ']' === $curChar) {
                 // `"` and `(` are plain dtext in a domain literal (RFC 5322 §3.4.1).
                 $ctx->skip_literal = '[' === $curChar;
-            } elseif ($ctx->multiple && (isset($ctx->separators[$curChar])
+                $ctx->skip_literal_closes = $ctx->skip_literal && $this->literalCloses($ctx, $i + 1);
+            } elseif ($ctx->multiple && !$ctx->skip_literal_closes && (isset($ctx->separators[$curChar])
                 || ($ctx->useWhitespaceAsSeparator && isset($ctx->allowedWhitespace[$curChar])))) {
                 $ctx->state = self::STATE_END_ADDRESS;
                 $end = $i;
