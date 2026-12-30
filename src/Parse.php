@@ -613,9 +613,12 @@ class Parse
     /** Leave a bad address, remembering the quoted-string or comment the error sits in. */
     private function enterSkipAhead(ParseContext $ctx, string $curChar): void
     {
-        $ctx->skip_quote = self::STATE_QUOTE === $ctx->state || (self::STATE_ADDRESS === $ctx->state && '"' === $curChar);
-        $ctx->skip_comment_level = self::STATE_COMMENT === $ctx->state ? $ctx->commentNestLevel : 0;
-        $ctx->skip_literal = self::STATE_SQUARE_BRACKET === $ctx->state || (self::STATE_ADDRESS === $ctx->state && '[' === $curChar);
+        $inRoute = self::STATE_OBS_ROUTE === $ctx->state;
+        $ctx->skip_quote = self::STATE_QUOTE === $ctx->state || (self::STATE_ADDRESS === $ctx->state && '"' === $curChar)
+            || ($inRoute && '"' === $curChar && 0 === $ctx->commentNestLevel && !$ctx->route_in_literal);
+        $ctx->skip_comment_level = self::STATE_COMMENT === $ctx->state || $inRoute ? $ctx->commentNestLevel : 0;
+        $ctx->skip_literal = self::STATE_SQUARE_BRACKET === $ctx->state || ($inRoute && $ctx->route_in_literal)
+            || (self::STATE_ADDRESS === $ctx->state && '[' === $curChar);
         $ctx->skip_escaped = false;
         $ctx->state = self::STATE_SKIP_AHEAD;
     }
@@ -1368,6 +1371,11 @@ class Parse
 
         if ($inner) {
             $ctx->obs_route .= $curChar;
+        } elseif ('"' === $curChar) {
+            // RFC 5322 §4.4 obs-domain-list has no quoted-string.
+            $ctx->invalid = true;
+            $ctx->invalid_reason = "Invalid source route: '{$ctx->obs_route}\"'";
+            $ctx->invalid_reason_code = Err::DomainInvalid;
         } elseif (':' == $curChar) {
             $ctx->state = self::STATE_ADDRESS;
             $ctx->subState = self::STATE_LOCAL_PART;

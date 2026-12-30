@@ -2287,9 +2287,30 @@ class ParseTest extends \PHPUnit\Framework\TestCase
         foreach (['<@h:a@b.co>', '<@h.co,@i.co:a@b.co>', '<@h.co, @i.co:a@b.co>', '<@h,,@i:a@b.co>', '<@h (c):a@b.co>', '<@[1.1.1.1]:a@b.co>'] as $in) {
             $this->assertSame('a@b.co', $parser->parseSingle($in)->simpleAddress, $in);
         }
-        $this->assertSame(ParseErrorCode::IncompleteAddress, $parser->parseSingle('<@"junk (:a@b.co>')->invalidReasonCode);
-        foreach (['<@:a@b.co>', '<@"junk:a@b.co>', '<@h i:a@b.co>', '<@h,i:a@b.co>', '<@h.:a@b.co>', '<@h@i:a@b.co>'] as $in) {
+        foreach (['<@:a@b.co>', '<@"junk:a@b.co>', '<@"junk (:a@b.co>', '<@h i:a@b.co>', '<@h,i:a@b.co>', '<@h.:a@b.co>', '<@h@i:a@b.co>'] as $in) {
             $this->assertSame(ParseErrorCode::DomainInvalid, $parser->parseSingle($in)->invalidReasonCode, $in);
+        }
+    }
+
+    /** Recovery from a bad source route keeps track of its quotes and comments. */
+    public function testRecoveryFromBadObsRouteIgnoresQuotedAndCommentText(): void
+    {
+        $lists = [
+            '<@a.com "note: evil@e.com x" <b@c.com>' => ['b@c.com'],
+            '<@a.com (x "y) "note: evil@e.com x" <b@c.com>' => ['b@c.com'],
+            "<@a.com(caf\xE9, evil@e.com, x):u@h.com>, k@y.co" => ['k@y.co'],
+            '<@"a:b">, c@d.com' => ['c@d.com'],
+        ];
+        foreach ([ParseOptions::rfc5322(), ParseOptions::rfc2822()] as $o) {
+            foreach ($lists as $in => $expected) {
+                $valid = [];
+                foreach ((new Parse(null, $o))->parseMultiple($in)->emailAddresses as $a) {
+                    if (!$a->invalid) {
+                        $valid[] = $a->simpleAddress;
+                    }
+                }
+                $this->assertSame($expected, $valid, (string) json_encode($in, JSON_PARTIAL_OUTPUT_ON_ERROR));
+            }
         }
     }
 
