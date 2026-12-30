@@ -716,6 +716,18 @@ class Parse implements LoggerAwareInterface
             }
         }
 
+        if ($ctx->nameLineBreak && '(' !== $curChar && !isset(self::WHITESPACE[$curChar])) {
+            $ctx->nameLineBreak = false;
+            if (!isset($ctx->separators[$curChar]) && !in_array($curChar, ['<', '@', '.'], true)) {
+                // A bare CR or LF cannot join two words (RFC 5322 §2.2), comment or not.
+                $ctx->invalid = true;
+                $ctx->invalidReason = 'Line break in display name';
+                $ctx->invalidReasonCode = Err::InvalidDisplayNamePhrase;
+
+                return;
+            }
+        }
+
         if ($ctx->commentAfterDomainAtext) {
             $ctx->commentAfterDomainAtext = false;
             // RFC 5322 §3.2.3: CFWS surrounds an atom, never splits it. Joining the
@@ -1031,6 +1043,10 @@ class Parse implements LoggerAwareInterface
             }
             // Otherwise CFWS next to a local-part word (`<a (c)@b>`); the comment
             // handler flags text that resumes the word after it.
+            if (ParserState::START === $ctx->subState && ("\r" === $curChar || "\n" === $curChar) && !$this->isFold($ctx, $i)
+                && ($ctx->nameHasWord || $ctx->localPartQuoted || $ctx->addressTemp . $ctx->quoteTemp !== '')) {
+                $ctx->nameLineBreak = true;
+            }
         } elseif (
             $ctx->inAngleAddr
             && ParserState::DOMAIN == $ctx->subState
