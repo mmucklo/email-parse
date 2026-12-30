@@ -258,8 +258,8 @@ final class ParsedEmailAddress
             $local = $localValue;
         } else {
             $local = '"' . addcslashes($localValue, '"\\') . '"';
-            // Quotes must not push an obs-local-part (`a.`) past RFC 5321 §4.5.3.1.1.
-            if (strlen($local) > 64 && ($this->localPart[0] ?? '') !== '"') {
+            // Quotes must not push an obs-local-part (`a.`) past RFC 5321 §4.5.3.1.
+            if ((strlen($local) > 64 || strlen($local . '@' . $this->domainPart) > 254) && ($this->localPart[0] ?? '') !== '"') {
                 $local = $this->localPart;
             }
         }
@@ -321,7 +321,7 @@ final class ParsedEmailAddress
     /**
      * True when the string conforms to RFC 5322 §3.2.3 dot-atom-text
      * (1*atext *("." 1*atext), atext per RFC 6532 §3.2) — i.e. can appear
-     * unquoted in an addr-spec.
+     * unquoted in an addr-spec. The parser refuses a leading `/` or `|` outside quotes.
      */
     private static function isAtextDotAtom(string $s): bool
     {
@@ -332,19 +332,19 @@ final class ParsedEmailAddress
         }
 
         return (bool) preg_match(
-            "/^[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~\\x80-\\xFF]+(?:\\.[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~\\x80-\\xFF]+)*\$/D",
+            "/^(?![\\/|])[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~\\x80-\\xFF]+(?:\\.[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~\\x80-\\xFF]+)*\$/D",
             $s
         );
     }
     /**
      * True when the string is a sequence of RFC 5322 §3.2.5 phrase atoms —
      * atext runs separated by single spaces — meaning no display-name quoting
-     * is required.
+     * is required. The parser refuses a leading `/` or `|` outside quotes.
      */
     private static function isPhraseAtoms(string $s): bool
     {
         return (bool) preg_match(
-            "/^[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~]+(?:[ \\t]+[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~]+)*\$/D",
+            "/^(?![\\/|])[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~]+(?:[ \\t]+[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~]+)*\$/D",
             $s
         );
     }

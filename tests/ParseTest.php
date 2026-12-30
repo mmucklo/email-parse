@@ -2241,6 +2241,80 @@ class ParseTest extends \PHPUnit\Framework\TestCase
         }
     }
 
+    /** RFC 5322 §4.4: a separator belongs to a source route only if the route reaches its ':' or '>'. */
+    public function testUnclosedObsRouteDoesNotSwallowTheList(): void
+    {
+        $cases = [
+            '<@x, a@b.com, c@d.com' => ['a@b.com', 'c@d.com'],
+            '<@x a@b.com' => ['a@b.com'],
+            '<@x, "n: m" <a@b.com>' => ['a@b.com'],
+            '<@x, <a@b.com>' => ['a@b.com'],
+            '<@x, (:\\)>) a@b.com' => ['a@b.com'],
+            '<@x, a@[8.8.8.8]' => ['a@[8.8.8.8]'],
+            '<@x, @y:a@b.com>, c@d.com' => ['a@b.com', 'c@d.com'],
+            '<@x,,(<") @y:a@b.com>, c@d.com' => ['a@b.com', 'c@d.com'],
+        ];
+        foreach ([ParseOptions::rfc5322(), ParseOptions::rfc2822()] as $o) {
+            foreach ($cases as $in => $want) {
+                $valid = [];
+                foreach ((new Parse(null, $o))->parseMultiple($in)->emailAddresses as $a) {
+                    if (!$a->invalid) {
+                        $valid[] = $a->simpleAddress;
+                    }
+                }
+                $this->assertSame($want, $valid, $in);
+            }
+        }
+    }
+
+    /** RFC 5322 §4.4 obs-local-part: a fold before the '.' is CFWS like any other. */
+    public function testFoldBeforeObsLocalPartDot(): void
+    {
+        $list = new Parse(null, ParseOptions::rfc2822());
+        $one = new Parse(null, ParseOptions::rfc2822()->withTrimSingleAddressWhitespace(true));
+        $in = "john\r\n .smith@example.com";
+        $this->assertSame('john.smith@example.com', $list->parseMultiple($in)->emailAddresses[0]->address);
+        $this->assertSame('john.smith@example.com', $one->parseSingle($in)->address);
+        // A bare LF is a separator, not a fold.
+        $this->assertTrue($list->parseMultiple("john\n.smith@example.com")->emailAddresses[0]->invalid);
+    }
+
+    /** RFC 5321 §4.1.3: an embedded IPv4 is another spelling of the same address. */
+    public function testEmbeddedIpv4IsJudgedLikeItsHexForm(): void
+    {
+        $p = new Parse(null, ParseOptions::rfc5321());
+        foreach (['2607:f8b0::1.2.3.4' => '2607:f8b0::102:304', '::ffff:8.8.8.8' => '::ffff:808:808', '2001:db8::8.8.8.8' => '2001:db8::808:808'] as $dotted => $hex) {
+            $this->assertSame($p->parseSingle("a@[IPv6:{$hex}]")->invalid, $p->parseSingle("a@[IPv6:{$dotted}]")->invalid, $dotted);
+        }
+        $this->assertFalse($p->parseSingle('a@[IPv6:2607:f8b0::1.2.3.4]')->invalid);
+    }
+
+    /** Output forms keep the quotes the parser needs to read them back. */
+    public function testOutputKeepsNeededQuotes(): void
+    {
+        $domain = implode('.', array_fill(0, 4, str_repeat('d', 61))) . '.c';
+        $cases = [
+            ['"/a"@b.co', '"/a"@b.co', '"/a"@b.co'],
+            ['"|b" <a@b.co>', '"|b" <a@b.co>', '"|b" <a@b.co>'],
+            ['"/b" c <a@b.co>', '"/b c" <a@b.co>', '"/b c" <a@b.co>'],
+            ['" a" b <a@b.co>', '" a b" <a@b.co>', '" a b" <a@b.co>'],
+            ['a "/b" <a@b.co>', null, 'a /b <a@b.co>'],
+            ["a..b@{$domain}", "a..b@{$domain}", "a..b@{$domain}"], // RFC 5321 §4.5.3.1.3
+        ];
+        $p = new Parse(null, ParseOptions::rfc2822());
+        foreach ($cases as [$in, $address, $canonical]) {
+            $a = $p->parseSingle($in);
+            $this->assertSame($address ?? $a->address, $a->address);
+            $this->assertSame($canonical, $a->canonical());
+            foreach ([$a->address, $a->canonical()] as $out) {
+                $b = $p->parseSingle($out);
+                $this->assertSame([false, $a->nameParsed, $a->simpleAddress], [$b->invalid, $b->nameParsed, $b->simpleAddress], $out);
+            }
+        }
+        // Banned characters are refused outside quotes.
+        $this->assertSame('"50% off" <a@b.co>', (new Parse())->parseSingle('"50%" off <a@b.co>')->address);
+    }
+
     /** RFC 5322 §3.4.1: a separator in a domain-literal is dtext; a '[' with no ']' opens none. */
     public function testRecoveryKeepsDomainLiteralsWhole(): void
     {
@@ -2251,6 +2325,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
             'x@@[1,(], k@y.co' => [['k@y.co'], []],
             "a@[\xE9,evil@e.com,2], k@y.co" => [['k@y.co'], ['evil@e.com', 'k@y.co']],
             // not a literal
+            'x@@[(u, evil@e.com, v), k@y.co' => [['k@y.co'], ['evil@e.com', 'k@y.co']],
             'a@b@[1, k@y.co' => [['k@y.co'], ['k@y.co']],
             "a@[\xE9, k@y.co" => [['k@y.co'], ['k@y.co']],
             'a@b@[1, k@y.co, b@[8.8.8.8]' => [['k@y.co', 'b@[8.8.8.8]'], ['k@y.co', 'b@[8.8.8.8]']],
