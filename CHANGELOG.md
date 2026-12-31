@@ -25,7 +25,7 @@ Everything in 3.10.0 below is included: 4.0 parses exactly as 3.10 does.
 - **BREAKING: subclass overrides of `Parse::parse()` no longer affect `parseSingle()` / `parseMultiple()` / `parseStream()`.** The typed methods now call a private `parseInternal()` directly; the deprecated `parse()` is a shim beside them rather than the trunk they route through. Overriding the entry point was never a documented extension point; pre-process input before calling the parser, or wrap the typed result. See UPGRADE.md.
 - **BREAKING: `Parse::validateLocalPart()`** — the `@deprecated` (3.9) `array`-based method is removed; local-part validation is now a `private`, `ParseContext`-based method. **`Parse::validateDomainName()` is now `private`.** Both took the parser's internal accumulator and were never a supported extension point — customize validation via `ParseOptions`. Any subclass that overrode them must move to `ParseOptions`-based configuration.
 
-## [3.10.0] - Unreleased
+## [3.10.0]
 
 Correctness release driven by exhaustive bounded testing (every input up to a fixed length over representative character classes, checked against an RFC 5322 grammar oracle and round-trip invariants). **Heads-up:** a few malformed forms that were accepted are now rejected (see Changed and Fixed), the RFC presets now reject a trailing root-label dot, `rfc5321()`, `rfc5322()` and `rfc2822()` reject U-label domains, every preset rejects a `>` with no `<`, `rfc5321()` and `rfc6531()` reject a quoted word mixed with other words (`"a".b@x`), and those two and `rfc5322()` reject a display name without angle brackets (`John j@x.com`).
 
