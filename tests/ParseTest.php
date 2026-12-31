@@ -2914,6 +2914,26 @@ class ParseTest extends \PHPUnit\Framework\TestCase
         }));
         $this->assertTrue($parser->parseMultiple('"a b"@b.com, "c d"@d.com')->success);
         $this->assertTrue($parser->parseMultiple('"a b"@b.com')->emailAddresses[0]->invalid);
+
+        // Nor does setOptions(): the rest of the list keeps the rules it started with.
+        $input = "a@b.com, c@\u{0430}pple.com, \"\"@d.com, e@a\u{200D}b.com, f@bbbb.com";
+        $results = [];
+        foreach ([false, true] as $swap) {
+            $parser = null;
+            $o = ParseOptions::rfc6531()->withDetectConfusableDomain(true)->withLengthLimits(new LengthLimits(64, 254, 12))
+                ->withLocalPartNormalizer(static function (string $l) use (&$parser, $swap): string {
+                    if ($swap) {
+                        /** @var Parse $parser */
+                        $parser->setOptions(new ParseOptions([], [','], true, new LengthLimits(64, 254, 3)));
+                    }
+
+                    return $l;
+                });
+            $parser = new Parse(null, $o);
+            $results[] = $parser->parseMultiple($input)->toArray();
+            $this->assertSame($swap, $parser->parseSingle('""@d.com')->invalidReasonCode === null);
+        }
+        $this->assertSame($results[0], $results[1]);
     }
 
     public function testParseInsideCallbackRaisesItsOwnDeprecation(): void

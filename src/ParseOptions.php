@@ -21,15 +21,8 @@ class ParseOptions
     public readonly array $allowedWhitespace;
 
     /**
-     * Construct a parser configuration.
-     *
-     * The first five positional parameters preserve the v2.x / v3.0 signature for
-     * backward compatibility. Every property is `readonly` (PHP 8.1) — configure a
-     * new instance via the `withX()` fluent builders, which return a copy with the
-     * change applied. (The deprecated mutating setters were removed in 4.0.)
-     *
-     * Default values match legacy (v2.x) parser behavior so `new ParseOptions()`
-     * preserves existing call sites.
+     * The defaults are the behavior of v2.x. Presets such as rfc5322() follow an RFC,
+     * and `withX()` returns a copy with one option changed.
      *
      * @param array<string>     $bannedChars
      * @param array<string>     $separators
@@ -53,6 +46,9 @@ class ParseOptions
      * @param bool              $validateDisplayNamePhrase Enforce RFC 5322 §3.2.5 phrase syntax for unquoted display names (atext + WSP only).
      * @param bool              $strictIdna                Apply full IDNA2008 conformance on U-label domains (CONTEXTJ/O, Bidi rule, STD3, nontransitional mapping).
      * @param bool              $allowObsRoute             Accept RFC 5322 §4.4 obs-route source-route prefix inside angle-addr (e.g. `<@host1,@host2:user@host3>`); the route is captured and the real addr-spec is used ("accept and discard" per spec).
+     * @param bool              $trimSingleAddressWhitespace Trim line breaks around a single address too, not only spaces and tabs.
+     * @param bool              $strictMultiWhitespace     In a list, do not absorb whitespace inside an address (`local @domain`).
+     * @param bool              $rejectTrailingDot         Reject `user@example.com.` instead of dropping the dot (RFC 5321 §4.1.2 Domain has none).
      * @param bool              $detectConfusableDomain    Flag mixed-script / confusable (homograph) domains via the intl Spoofchecker — e.g. `аpple.com` with a Cyrillic `а`. Security policy, not RFC validity: the address stays valid; the result carries `domainIsSuspicious = true`. Single-script international domains (e.g. `почта.рф`) are not flagged.
      * @param ?\Closure         $localPartNormalizer       Optional callback `fn(string $localPart, string $domain): string` invoked after local-part validation succeeds. The returned string replaces `local_part_parsed` in the output (and is re-quoted if needed). Typical uses: Gmail dot-insensitivity, `+tag` plus-addressing.
      * @param bool              $allowNameWithoutAngleAddr Accept a display name with no angle-addr (`John j@x.com`). RFC 5322 §3.4 name-addr requires `<…>`.
@@ -187,12 +183,9 @@ class ParseOptions
     /**
      * RFC 5322 addr-spec — recommended default for new code.
      *
-     * Enforces dot-atom local-part structure per §3.2.3 (`1*atext *("." 1*atext)`):
-     * a leading, trailing, or consecutive dot is rejected. This matches the actual
-     * obs-local-part ABNF (§4.4: `word *("." word)`, words non-empty) — obs-local-part
-     * never permitted empty words either. For the maximally permissive dot placement
-     * some legacy systems emit, use rfc2822() or `->withAllowObsLocalPart(true)`.
-     * ASCII only; no UTF-8 in local-part or domain.
+     * ASCII only. A leading, trailing or doubled dot is rejected (§3.2.3 dot-atom; the
+     * words of a §4.4 obs-local-part are not empty either). rfc2822() and
+     * `->withAllowObsLocalPart(true)` accept them.
      */
     public static function rfc5322(): self
     {
@@ -220,9 +213,8 @@ class ParseOptions
     /**
      * RFC 2822 — maximum compatibility with older software.
      *
-     * Like rfc5322() but also permits C0 controls, which were not explicitly
-     * prohibited by RFC 2822. Use only when accepting addresses from very old
-     * or non-conforming systems.
+     * Like rfc5322(), but accepts dots anywhere in the local part, C0 controls, a
+     * trailing dot after the domain, and a name without angle brackets.
      */
     public static function rfc2822(): self
     {
@@ -246,11 +238,6 @@ class ParseOptions
     }
 
     // ===== Fluent builders =====
-    //
-    // Every property is readonly, so nothing can be reassigned in place. Each
-    // `withX()` method returns a new ParseOptions instance with the single field
-    // replaced and every other field preserved; this is the only way to derive
-    // a differently-configured instance.
 
     /** @param array<string> $bannedChars */
     public function withBannedChars(array $bannedChars): self
@@ -470,12 +457,7 @@ class ParseOptions
         );
     }
 
-    // ===== Accessors for the state fields =====
-    //
-    // The four getters below duplicate the public readonly properties they
-    // return; they are @deprecated in 4.0 (read the property) and removed in 5.0.
-    // The getMax*Length() helpers further down are not duplicates — they reach
-    // into $lengthLimits — and remain supported.
+    // ===== Deprecated getters, removed in v5.0; getMax*Length() stay =====
 
     /**
      * @deprecated 4.0 Read the public readonly `$bannedChars` property directly. Removed in 5.0.
