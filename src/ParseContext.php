@@ -424,4 +424,32 @@ final class ParseContext
         $this->route_closes = null;
         $this->obs_route = '';
     }
+
+    /** Marks the address invalid. A later call replaces the reason. */
+    public function fail(?string $reason, ?ParseErrorCode $code): void
+    {
+        $this->invalid = true;
+        $this->invalid_reason = $reason;
+        $this->invalid_reason_code = $code;
+    }
+
+    /** A closed quoted word is part of the local part being read (RFC 5322 §3.4.1). */
+    public function flushQuoteToLocalPart(): void
+    {
+        if ($this->quote_temp !== '') {
+            $this->local_part_parsed .= $this->quote_temp;
+            $this->quote_temp = '';
+            $this->local_part_quoted = true;
+        }
+    }
+
+    /** A closed quoted word is followed by more text, which is a name or a local part. */
+    public function flushQuoteToWord(): void
+    {
+        if ($this->quote_temp !== '') {
+            $this->address_temp .= $this->quote_temp;
+            $this->address_temp_quoted = true;
+            $this->quote_temp = '';
+        }
+    }
 }
