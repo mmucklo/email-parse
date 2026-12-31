@@ -196,7 +196,7 @@ If your code matches against the exact text of `invalid_reason` strings (not rec
 | `Email Address contains whitespace` | `Email address contains whitespace` |
 | `... in the beginning of an email addresses ...` | `... at the beginning of an email address ...` |
 
-Recommended: match on the `invalid` boolean, not error text. A typed `ParseErrorCode` enum is planned for v3.1 (see DESIGN.md roadmap).
+Recommended: match on the `invalid` boolean, not error text. Since v3.1, `invalid_reason_code` holds a `ParseErrorCode`.
 
 ### Additive Changes (Non-Breaking)
 
@@ -215,7 +215,7 @@ $result['domain_ascii']; // 'xn--bcher-kva.de' (when includeDomainAscii=true), e
 ```php
 ParseOptions::rfc5321()  // strict ASCII SMTP Mailbox
 ParseOptions::rfc6531()  // full UTF-8 with NFC normalization
-ParseOptions::rfc5322()  // recommended: addr-spec + obs-local-part
+ParseOptions::rfc5322()  // recommended: RFC 5322 addr-spec
 ParseOptions::rfc2822()  // maximum compatibility
 new ParseOptions()       // legacy v2.x behavior (default)
 ```
