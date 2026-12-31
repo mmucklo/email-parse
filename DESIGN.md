@@ -1,6 +1,6 @@
 # RFC Compliance Design Document
 
-> **Companion documents:** [CHANGELOG.md](CHANGELOG.md) (per-version changes), [ROADMAP.md](ROADMAP.md) (planned work), [UPGRADE.md](UPGRADE.md) (v2.x → v3.0 migration).
+> **Companion documents:** [CHANGELOG.md](CHANGELOG.md) (per-version changes), [ROADMAP.md](ROADMAP.md) (planned work), [UPGRADE.md](UPGRADE.md) (migration between versions).
 
 ## Relevant Email Address RFCs
 
@@ -30,22 +30,22 @@
 
 ---
 
-## Design: Merged ParseOptions with Rule Properties
+## ParseOptions
 
-All validation rules are public boolean properties on `ParseOptions`. RFC compliance levels are static factory methods returning pre-configured instances. The constructor signature is unchanged from v2.x for backward compatibility.
+Every validation rule is a boolean property of `ParseOptions`. Each RFC has a static factory method that returns a preset.
 
 - `new ParseOptions()` — legacy v2.x behavior (default)
 - `ParseOptions::rfc5321()` — Strict ASCII (RFC 5321 Mailbox syntax)
 - `ParseOptions::rfc6531()` — Strict internationalized (RFC 6531/6532, full UTF-8 + NFC)
-- `ParseOptions::rfc5322()` — Standard with obsolete syntax (recommended v3.0 default)
+- `ParseOptions::rfc5322()` — RFC 5322 addr-spec (recommended)
 - `ParseOptions::rfc2822()` — Maximum compatibility
 
 Override any rule after creating a preset:
 
 ```php
-$opts = ParseOptions::rfc6531();
-$opts->requireFqdn = false;
-$opts->includeDomainAscii = false;
+$opts = ParseOptions::rfc6531()
+    ->withRequireFqdn(false)
+    ->withIncludeDomainAscii(false);
 $parser = new Parse(null, $opts);
 ```
 
@@ -56,7 +56,7 @@ $parser = new Parse(null, $opts);
 | Rule                          | rfc5321 | rfc6531 | rfc5322 | rfc2822 | legacy |
 |-------------------------------|:-------:|:-------:|:-------:|:-------:|:------:|
 | `allowUtf8LocalPart`          |    ·    |    ✓    |    ·    |    ·    |   ✓    |
-| `allowObsLocalPart`           |    ·    |    ·    |    ✓    |    ✓    |   ·    |
+| `allowObsLocalPart`           |    ·    |    ·    |    ·    |    ✓    |   ·    |
 | `allowQuotedString`           |    ✓    |    ✓    |    ✓    |    ✓    |   ✓    |
 | `validateQuotedContent`       |    ✓    |    ✓    |    ·    |    ·    |   ·    |
 | `rejectEmptyQuotedLocalPart`  |    ✓    |    ✓    |    ·    |    ·    |   ·    |
@@ -69,6 +69,10 @@ $parser = new Parse(null, $opts);
 | `applyNfcNormalization`       |    ·    |    ✓    |    ·    |    ·    |   ·    |
 | `enforceLengthLimits`         |    ✓    |    ✓    |    ✓    |    ✓    |   ✓    |
 | `includeDomainAscii`          |    ·    |    ✓    |    ·    |    ·    |   ·    |
+| `strictIdna`                  |    ·    |    ✓    |    ·    |    ·    |   ·    |
+| `allowObsRoute`               |    ·    |    ·    |    ✓    |    ✓    |   ·    |
+| `rejectTrailingDot`           |    ✓    |    ✓    |    ✓    |    ·    |   ·    |
+| `allowNameWithoutAngleAddr`   |    ·    |    ·    |    ·    |    ✓    |   ✓    |
 
 ---
 
@@ -86,7 +90,7 @@ This library focuses on **email address parsing** (addr-spec: `local-part@domain
 - No leading dots: `.user@example.com` is invalid
 - No trailing dots: `user.@example.com` is invalid
 - No consecutive dots: `user..name@example.com` is invalid
-- Obsolete syntax (`rfc5322()`, `rfc2822()`) is more permissive with dots
+- `rfc2822()` accepts dots anywhere in the local part
 
 ### Case Sensitivity
 - Local-part MUST be treated as case-sensitive per RFCs
@@ -115,10 +119,8 @@ The following rules apply to email **transmission/headers** but not address **sy
 - **Group syntax**: Allowed in From/Sender header fields (RFC 6854), not in addr-spec parsing
 - **Line length**: 998 octets for message headers (RFC 6532), not relevant to address syntax
 
-### Optional Network Validation (Future Enhancement)
-- **DNS/MX validation**: RFC 5321 requires domains be FQDN resolvable to MX or A/AAAA records
-- This is **network-level validation**, separate from syntax parsing
-- Could be added as optional flag in a future version
+### Network Validation
+RFC 5321 §2.3.5 requires a domain that resolves to MX or address records. The parser does not look it up.
 
 ---
 

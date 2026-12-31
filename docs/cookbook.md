@@ -150,7 +150,7 @@ Pass a `localPartNormalizer` closure — `fn(string $localPart, string $domain):
 $gmail = static function (string $local, string $domain): string {
     if (in_array(strtolower($domain), ['gmail.com', 'googlemail.com'], true)) {
         $local = strtok($local, '+');       // drop +tag
-        $local = str_replace('.', '', $local); // dots are insignificant
+        $local = strtolower(str_replace('.', '', $local)); // Gmail ignores dots and case
     }
     return $local;
 };
@@ -197,7 +197,7 @@ $parser->parseSingle('pct%40@example.com')->invalid; // true — '%' banned
 
 ## Reuse a configured parser
 
-`ParseOptions` and `Parse` are cheap to build but immutable — construct once and reuse across many calls (the parser also caches a Spoofchecker across a batch when confusable detection is on).
+Construct a parser once and reuse it.
 
 ```php
 $parser = new Parse(null, ParseOptions::rfc5322());
@@ -208,11 +208,11 @@ foreach ($addresses as $raw) {
 }
 ```
 
-Prefer explicit instantiation; `Parse::getInstance()` (a singleton with default options) exists for convenience and backward compatibility.
+`Parse::getInstance()` is deprecated since v3.10; use `new Parse()`.
 
 ## The legacy array API
 
-`parse()` returns the original array shape — `parse($input, multiple: false)` for one address, `true` for many. Typed objects expose the same data via `->toArray()`.
+`parse()` (deprecated since v3.10) returns the original array shape — `parse($input, multiple: false)` for one address, `true` for many. Typed objects expose the same data via `->toArray()`.
 
 ```php
 $arr = (new Parse())->parse('john@example.com', false);

@@ -1,56 +1,27 @@
 # Parser Architecture
 
-How `Email\Parse` turns a string of addresses into parsed results. This is the
-*implementation* companion to [`DESIGN.md`](DESIGN.md), which covers the RFC
-*semantics* (what counts as valid and why). Here the subject is the shape of the
-code: a character-by-character state machine, decomposed into a dispatch loop
-over per-state handlers, backed by a per-parse context object.
+How `Email\Parse` turns a string into parsed addresses. [`DESIGN.md`](DESIGN.md)
+covers what counts as valid, and why.
 
-## At a glance
+## Entry points
 
-| | |
-|---|---|
-| Entry point | `parse(string $emails, bool $multiple = true, string $encoding = 'UTF-8'): array` |
-| Model | Character-by-character state machine, 12 states |
-| `parse()` body | Setup + a `switch ($ctx->state)` dispatch loop (~193 lines) |
-| State handlers | 7 methods (one per switch arm) |
-| Working state | `ParseContext` — one object per `parse()` call, ~24 accumulator fields |
-| Reentrancy | A fresh context per call; nothing parse-specific is stored on the `Parse` instance |
+`parseSingle()`, `parseMultiple()` and `parseStream()` call `parse()`, so that a subclass that overrides it still takes effect. 4.0 ends that.
+Every parse goes through the same steps:
 
-## The dispatch loop
+1. Split the input into characters, and create a `ParseContext` for this parse.
+2. `parseCharacters()` reads them from left to right, and calls the handler of the
+   current state. A handler can read ahead and returns the offset of the last
+   character it used, so that a word is read in one call.
+3. In state `END_ADDRESS`, `addAddress()` validates what was read and adds the
+   result, and `resetAddress()` clears the context for the next address.
+4. When an error was found, the rest of the entry is skipped.
+5. `finishInput()` handles the address the input ended in and builds the result.
 
-`parse()` reads the input once, left to right. Each iteration reads one
-character, dispatches on the current state to a handler that mutates the
-context, and — when an address boundary is reached — commits the address and
-resets for the next one.
+## States
 
-```mermaid
-flowchart TD
-    A["for i in 0..len<br/>read curChar, keep prevChar"] --> B{"switch ctx.state"}
-    B --> C["state handler<br/>mutates ctx"]
-    C --> D{"ctx.state == END_ADDRESS<br/>and got characters?"}
-    D -- "yes" --> E["addAddress()<br/>build output row"]
-    E --> F["ctx.resetAddress(TRIM, START)"]
-    F --> A
-    D -- "no" --> A
-```
-
-The `TRIM → ADDRESS` transition is a genuine `switch` fall-through: a plain
-character seen in the trim state *is* the first character of the address, so
-control drops straight from the `TRIM` arm into the `ADDRESS` arm without
-re-reading. That is why `handleStateTrim()` returns a `bool` — `true` tells the
-loop to fall through.
-
-## The states
-
-`ADDRESS` is the hub. It runs the addr-spec walk via an inner `subState` machine
-(`LOCAL_PART → DOMAIN → AFTER_DOMAIN`, plus `NAME` for display names). From the
-hub the parser makes bounded *excursions* into quoted strings, nested comments,
-address literals, and obsolete source routes; each returns to `ADDRESS`. A
-separator or end-of-input drops to `END_ADDRESS`, which commits the address and
-loops back to `TRIM`. Malformed input diverts to `SKIP_AHEAD`, which
-resynchronizes at the next separator outside quoted strings and comments; a
-misplaced separator ends the bad address itself. `TRIM` skips empty list elements.
+The states are the `Parse::STATE_*` constants. `state` says what is being read. While that is
+`ADDRESS`, `subState` says which part of the address: `START` (a name or a local
+part; `<` or `@` decides), `LOCAL_PART`, `DOMAIN` or `AFTER_DOMAIN`.
 
 ```mermaid
 stateDiagram-v2
@@ -74,70 +45,44 @@ stateDiagram-v2
     END_ADDRESS --> [*]: end of input
 ```
 
-Each switch arm is a method, so a state's logic is isolated and independently
-readable:
-
-| State | Handler | Responsibility |
+| State | Handler | Reads |
 |---|---|---|
-| `SKIP_AHEAD` | `handleStateSkipAhead` | Error recovery — consume until the next separator outside quotes and comments |
-| `TRIM` | `handleStateTrim` | Skip leading separators/whitespace; signal fall-through |
-| `ADDRESS` | `handleStateAddress` | The addr-spec walk (local-part `@` domain, display name) |
-| `SQUARE_BRACKET` | `handleStateSquareBracket` | `[...]` domain / address literal |
-| `OBS_ROUTE` | `handleStateObsRoute` | Obsolete `@a,@b:addr` source route |
-| `QUOTE` | `handleStateQuote` | Quoted-string local-part or display name |
-| `COMMENT` | `handleStateComment` | Nested `( ... )` comments |
+| `TRIM` | `handleStateTrim` | Whitespace and empty list entries before an address |
+| `ADDRESS` | `handleStateAddress` | Names, local parts and domains |
+| `QUOTE` | `handleStateQuote` | A quoted string |
+| `COMMENT` | `handleStateComment` | A comment, which can hold others |
+| `SQUARE_BRACKET` | `handleStateSquareBracket` | An address literal |
+| `OBS_ROUTE` | `handleStateObsRoute` | A source route (`@a,@b:`) |
+| `SKIP_AHEAD` | `handleStateSkipAhead` | The rest of a bad entry |
 
-`handleStateAddress` further delegates by character: `handleAddressAtext` reads a
-whole atom, `handleAddressWhitespace` handles CFWS and folding, `handleAddressDot`
-the period, `handleAddressAt` the `@` boundary, and `handleAddressSpecial` the
-other specials. `addAddress()` validates the domain (`validateDomain`), the
-structure, the local part (`applyLocalPartRules`) and the lengths, then
-`buildAddress()` builds the public output array; its shape is independent of the
-context object.
+`handleStateAddress` has a handler for each kind of character:
+`handleAddressAtext`, `handleAddressWhitespace`, `handleAddressDot`,
+`handleAddressSeparator` and `handleAddressSpecial`.
+
+`SKIP_AHEAD` ends at the next separator outside quoted strings, comments and
+domain literals, so that text inside them is never returned as an address.
+
+## Validation
+
+`addAddress()` checks, in this order, the domain, the structure, the local part,
+the FQDN rule and the lengths. The first error is the one reported.
+`localPartNormalizer` runs after the local part is accepted.
 
 ## ParseContext
 
-All of the loop's working state lives on one object, `ParseContext`. A fresh
-instance is created for every `parse()` call and is never stored on the `Parse`
-instance. That is the whole reentrancy story: a caller-supplied
-`localPartNormalizer` closure may call back into `parse()` mid-parse, and the
-inner call gets its own context instead of clobbering the outer one's.
+Each parse has its own `ParseContext`, so a `localPartNormalizer` callback can use
+the parser that called it. It holds two kinds of field:
 
-The object holds three kinds of field. The distinction matters because only the
-last kind is cleared between addresses in a batch:
+- **Input and configuration**, set once: `chars`, `separators`, `options`, …
+- **The current address**, cleared by `resetAddress()`: what was read so far, and
+  flags for what a later character decides.
 
-| Group | Lifetime | Fields (representative) |
-|---|---|---|
-| Input snapshot | Set once per parse, never reset | `chars[]`, `len`, `emails`, `multiple` |
-| Hoisted config | Set once per parse, never reset | `separators`, `bannedChars`, `allowedWhitespace`, `useWhitespaceAsSeparator` |
-| Per-address accumulator + loop control | Cleared by `resetAddress()` | `state`, `subState`, `commentNestLevel`, `original_address`, `local_part_parsed`, `domain`, `quote_temp`, `comments[]`, `in_angle_addr`, ... (~24 total) |
+The snake_case names are those of the output array; 4.0 uses camelCase.
 
-The accumulator field names deliberately mirror the historical loop-local
-variable names so they thread through the validation helpers unchanged; the
-rename to the codebase's `camelCase` convention is a tracked follow-up (see
-[`ROADMAP.md`](ROADMAP.md)).
+The rules of a running parse do not change. If a callback calls `setOptions()`, the
+new options apply to the next parse.
 
-## Per-address reset
+## Tests
 
-`resetAddress(int $state, int $subState)` is the single source of truth for
-clearing per-address state between addresses in a batch. It zeroes the
-accumulator *and* the three loop-control fields — `state`, `subState`, and
-`commentNestLevel`. Both call sites use it: the initial setup before the loop and
-the reset after each committed address.
-
-Consolidating this matters for a subtle reason. `commentNestLevel` previously had
-no explicit reset at all — it stayed correct only because entering a comment with
-a leading `(` reassigns the level to `1`. Any future per-address field added to
-the wrong place would have silently leaked into the next address in a batch.
-Routing all per-address state through one method removes that trap: a new field
-has exactly one place to be cleared.
-
-## Invariants
-
-- **Behavior-preserving.** The decomposition changed structure only; parsing
-  logic, conditions, and ordering are unchanged, and the output arrays are
-  byte-identical. Gated by the full test suite, PHPStan level 8, and Psalm.
-- **Reentrant.** No per-parse state on the `Parse` instance; a normalizer
-  callback may re-enter `parse()` safely.
-- **No performance regression.** Hard constraint on the refactor; `chars`/`len`
-  are kept as loop locals (not only context properties) for hot-loop locality.
+`tests/testspec.yml` lists inputs and exact results. `composer quality` fails when
+a method gets more complex, and the CI benchmarks compare speed with the base branch.

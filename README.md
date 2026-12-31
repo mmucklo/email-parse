@@ -16,7 +16,7 @@ Email\Parse is a batch email address parser with configurable RFC compliance lev
 
 It parses a list of 1 to n email addresses separated by comma and whitespace by default, with configurable separators (e.g. semicolon).
 
-**Other docs:** [Cookbook (recipes)](docs/cookbook.md) · [CHANGELOG](CHANGELOG.md) · [UPGRADE guide (v2.x → v3.0)](UPGRADE.md) · [DESIGN / RFC reference](DESIGN.md) · [ARCHITECTURE](ARCHITECTURE.md) · [ROADMAP](ROADMAP.md)
+**Other docs:** [Cookbook (recipes)](docs/cookbook.md) · [CHANGELOG](CHANGELOG.md) · [UPGRADE guide](UPGRADE.md) · [DESIGN / RFC reference](DESIGN.md) · [ARCHITECTURE](ARCHITECTURE.md) · [ROADMAP](ROADMAP.md)
 
 Installation:
 -------------
@@ -101,7 +101,7 @@ $options = ParseOptions::rfc6531();
 $parser = new Parse(null, $options);
 $result = $parser->parseSingle('müller@münchen.de');  // Valid UTF-8 address
 
-// RFC 5322 — Standard with obsolete syntax support (recommended)
+// RFC 5322 — message headers (recommended)
 $options = ParseOptions::rfc5322();
 $parser = new Parse(null, $options);
 
@@ -120,8 +120,8 @@ $parser = new Parse(null, $options);
 |--------|----------|---------------|-----------------|----------|
 | `rfc6531()` | RFC 6531/6532 | Full (NFC normalization) | No | International apps with UTF-8 emails |
 | `rfc5321()` | RFC 5321 | ASCII only | No | Modern ASCII-only SMTP validation |
-| `rfc5322()` | RFC 5322 + obsolete | ASCII only | Yes | **Recommended default** (v3.0+) |
-| `rfc2822()` | RFC 2822 | ASCII only | Yes | Legacy system integration |
+| `rfc5322()` | RFC 5322 | ASCII only | Source routes; no extra dots | **Recommended default** (v3.0+) |
+| `rfc2822()` | RFC 2822 | ASCII only | Source routes, dots anywhere in the local part | Legacy system integration |
 | `new ParseOptions()` | Legacy | Permissive | No | **v2.x backward-compatible default** |
 
 **RFC 6531 Features (`rfc6531()`):**
@@ -130,7 +130,7 @@ $parser = new Parse(null, $options);
 - C0/C1 control character rejection (RFC 6530 §10.1)
 - Internationalized domains (IDN) with punycode output (`includeDomainAscii = true`)
 - Length limits in octets (multi-byte UTF-8 counts as multiple octets)
-- Requires PHP Intl extension for full functionality
+- Needs the `intl` extension for NFC
 
 **Example:**
 ```php
@@ -190,6 +190,8 @@ The defaults shown above are for `new ParseOptions()` (legacy). Each factory met
 
 ### ParseOptions Constructor
 
+The first four parameters, in order. The rules above follow them; pass those by name, or use the `withX()` builders.
+
 ```php
 /**
  * @param array $bannedChars Array of characters to ban from email addresses (e.g., ['%', '!'])
@@ -240,9 +242,8 @@ $parser = new Parse(null, $options);
 - **Comma (`,`)** - Configured via `$separators` parameter
 - **Semicolon (`;`)** - Configured via `$separators` parameter
 - **Whitespace (space, tab, newlines)** - Controlled by `$useWhitespaceAsSeparator` parameter
-- **Mixed separators** - All configured separators work together seamlessly
 
-**Note:** When `useWhitespaceAsSeparator` is `false`, whitespace is still properly cleaned up and names with spaces (like "John Doe") continue to work correctly.
+**Note:** When `useWhitespaceAsSeparator` is `false`, whitespace around an address is trimmed, and names can still contain spaces.
 
 ### Internationalized Domains (IDN)
 
@@ -303,8 +304,8 @@ $parser = new Parse(null, $options);
 
 **Key differences between legacy and `rfc5322()`:**
 - `rfc5322()` rejects C0 control characters (`rejectC0Controls = true`)
-- `rfc5322()` allows obsolete local-part syntax (consecutive dots, etc.)
-- `rfc5322()` enforces RFC 5321 length limits
+- `rfc5322()` rejects a trailing dot after the domain, a dot at the end of the local part, and a name without angle brackets
+- `rfc5322()` accepts source routes (`<@host:user@example.com>`)
 - Legacy mode (`new ParseOptions()`) accepts UTF-8 by default; `rfc5322()` does not
 
 **Adding UTF-8 support:**
@@ -316,54 +317,27 @@ $parser = new Parse(null, $options);
 $result = $parser->parseSingle('müller@münchen.de');
 ```
 
-#### Function Spec ####
+### Array Format
 
-```php
-/**
- * function parse($emails, $multiple = true, $encoding = 'UTF-8')
- * @deprecated 3.10 Use parseSingle(), parseMultiple() or parseStream(); ->toArray() on a result returns the shape below. Removed in 5.0.
- * @param string $emails List of Email addresses separated by configured separators (comma, semicolon, whitespace by default)
- * @param bool $multiple (optional, default: true) Whether to parse for multiple email addresses or not
- * @param string $encoding (optional, default: 'UTF-8') The encoding if not 'UTF-8'
- * @return: see below: */
+`parse()` is deprecated since v3.10 and removed in 5.0. `toArray()` on a `ParsedEmailAddress` returns:
 
-    if ($multiple):
-         array('success' => boolean, // whether totally successful or not
-               'reason' => string|null, // if unsuccessful, the reason why; null if successful
-               'email_addresses' =>
-                    array('address' => string, // the full address (not including comments)
-                        'original_address' => string, // the full address including comments
-                        'simple_address' => string, // simply local_part@domain_part (e.g. someone@somewhere.com)
-                         'name' => string, // the name on the email if given (e.g.: John Q. Public), including any quotes
-                         'name_parsed' => string, // the name on the email if given (e.g.: John Q. Public), excluding any quotes
-                        'local_part' => string, // the local part (before the '@' sign - e.g. johnpublic)
-                        'local_part_parsed' => string, // the local part (before the '@' sign - e.g. johnpublic), excluding any quotes
-                        'domain' => string, // the domain after the '@' if given (may be Unicode)
-                        'domain_ascii' => string|null, // punycode ASCII domain (when includeDomainAscii is true)
-                         'ip' => string, // the IP after the '@' if given
-                         'domain_part' => string, // either domain or IP depending on what given
-                        'invalid' => boolean, // if the email is valid or not
-                        'invalid_reason' => string|null, // if the email is invalid, the reason why; null if valid
-                        'comments' => array), // array of extracted comments (e.g. ['comment1', 'comment2'])
-                    array( .... ) // the next email address matched
-        )
-    else:
-        array('address' => string, // the full address (not including comments)
-            'original_address' => string, // the full address including comments
-            'simple_address' => string, // simply local_part@domain_part
-            'name' => string, // the name on the email if given (e.g.: John Q. Public)
-            'name_parsed' => string, // the name excluding quotes
-            'local_part' => string, // the local part (before the '@' sign - e.g. johnpublic)
-            'local_part_parsed' => string, // the local part excluding quotes
-            'domain' => string, // the domain after the '@' if given (may be Unicode)
-            'domain_ascii' => string|null, // punycode ASCII domain (when includeDomainAscii is true)
-            'ip' => string, // the IP after the '@' if given
-            'domain_part' => string, // either domain or IP depending on what given
-            'invalid' => boolean, // if the email is valid or not
-            'invalid_reason' => string|null, // if the email is invalid, the reason why; null if valid
-            'comments' => array) // array of extracted comments (e.g. ['comment1', 'comment2'])
-    endif;
-```
+| Key | Value |
+|-----|-------|
+| `address` | The address with its name, without comments; empty if invalid |
+| `original_address` | The text as given, comments included |
+| `simple_address` | `local-part@domain`; empty if invalid |
+| `name`, `name_parsed` | Display name with and without its quotes |
+| `local_part`, `local_part_parsed` | Local part with and without its quotes |
+| `domain_part` | The domain, or the IP address in brackets |
+| `domain`, `ip` | One of the two; the other is empty |
+| `domain_ascii` | Punycode domain, with `includeDomainAscii` |
+| `invalid` | `true` if the address is not valid |
+| `invalid_reason`, `invalid_reason_code` | Message and `ParseErrorCode`, or `null` |
+| `comments` | List of the comments |
+| `obs_route` | Source route, or `null` |
+| `domain_is_suspicious` | Result of `detectConfusableDomain` |
+
+On a `ParseResult` it returns `success` (every address is valid), `reason` (`null` on success) and `email_addresses`, a list of the above.
 
 Other Examples:
 ---------------
@@ -388,7 +362,10 @@ New code uses `parseSingle()` / `parseMultiple()` (see Basic Usage) for typed va
      'ip' => '',
      'invalid' => false,
      'invalid_reason' => null,
-     'comments' => []);
+     'invalid_reason_code' => null,
+     'comments' => [],
+     'obs_route' => null,
+     'domain_is_suspicious' => false);
 
  $emails = 'testing@[8.8.8.8] testing@xyz.com, "test.2"@xyz.com (comment)';
  $result = (new Email\Parse())->parseMultiple($emails)->toArray();
@@ -410,7 +387,10 @@ New code uses `parseSingle()` / `parseMultiple()` (see Basic Usage) for typed va
              'ip' => '8.8.8.8',
              'invalid' => false,
              'invalid_reason' => null,
-             'comments' => []),
+             'invalid_reason_code' => null,
+             'comments' => [],
+             'obs_route' => null,
+             'domain_is_suspicious' => false),
          array(
              'address' => 'testing@xyz.com',
              'original_address' => 'testing@xyz.com',
@@ -425,7 +405,10 @@ New code uses `parseSingle()` / `parseMultiple()` (see Basic Usage) for typed va
              'ip' => '',
              'invalid' => false,
              'invalid_reason' => null,
-             'comments' => []),
+             'invalid_reason_code' => null,
+             'comments' => [],
+             'obs_route' => null,
+             'domain_is_suspicious' => false),
          array(
              'address' => '"test.2"@xyz.com',
              'original_address' => '"test.2"@xyz.com (comment)',
@@ -440,7 +423,10 @@ New code uses `parseSingle()` / `parseMultiple()` (see Basic Usage) for typed va
              'ip' => '',
              'invalid' => false,
              'invalid_reason' => null,
-             'comments' => ['comment'])
+             'invalid_reason_code' => null,
+             'comments' => ['comment'],
+             'obs_route' => null,
+             'domain_is_suspicious' => false)
      )
  );
 ```
