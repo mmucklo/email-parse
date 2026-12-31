@@ -172,6 +172,12 @@ v3.10 fixes parser bugs and turns on runtime deprecation notices ahead of 4.0. P
 - **`parseMultiple()->reason` is singular for one invalid address** (`Invalid email address`), and `parseMultiple(',')->success` is `false`.
 - **`rfc6531()` accepts all visible UTF-8 in local parts**, such as combining marks and emoji, and NFC-normalizes quoted local parts.
 - **Malformed inputs that were accepted are now rejected:** an unterminated angle-addr (`<a@example.com`), an atom directly before a quoted word in a local part (`a"b"@example.com`, which parsed as `ab@example.com`), and a leading or trailing dot next to a quoted word (`."x"@…`, `"x".@…` in the dot-atom presets).
+- **A source route must be well formed** (RFC 5322 §4.4) where `allowObsRoute` is on, as in `rfc5322()` and `rfc2822()`. `<@:a@b.co>` was accepted and is now `DomainInvalid`.
+- **With `allowDomainLiteral` off, a bare IP address is rejected too** (`user@192.0.2.1` is `DomainLiteralNotAllowed`). No preset turns it off.
+- **`ß`, `ς` and the zero-width joiners always encode by IDNA2008.** Without `ext-intl`, or with an old ICU, `straße.de` could become `strasse.de`; it is now `xn--strae-oqa.de`. Compare stored `domain_ascii` values if this applies to you.
+- **`setOptions()` in a `localPartNormalizer` callback applies to the next parse**, not to the rest of the running one.
+- **The message for a long domain label changed** from "must be less than 63 octets" to "must not be longer than 63 octets". Match on `invalid_reason_code`, not on the text.
+- **New dependency:** `symfony/deprecation-contracts`. Composer installs it.
 - **Outputs that were wrong are now correct:** `0@example.com` and other `"0"` components parse; `canonical()` no longer changes the mailbox for quoted-pairs; `Name <a."b c"@example.com>` keeps the `a.` word; `J"oe" <a@b.com>` yields the display name `Joe`.
 
 ### Deprecations (runtime notices)

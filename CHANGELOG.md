@@ -41,6 +41,8 @@ Bug fixes, and runtime notices for everything 4.0 removes or changes. **Some mal
 - **`allowUtf8Domain`, `allowDomainLiteral` and `allowQuotedString` are enforced.** They had no effect. `rfc5321()`, `rfc5322()` and `rfc2822()` therefore reject `user@münchen.de`; use `rfc6531()`, the `xn--` form, or `->withAllowUtf8Domain(true)`.
 - **`rfc5321()` and `rfc6531()` reject a quoted word joined to other words** (`"a".b@x.com`, `ObsLocalPartNotAllowed`), which was rewritten to `"a.b"@x.com` (RFC 5321 §4.1.2).
 - **`>` without `<` is rejected** (`a@example.com>`, `UnmatchedClosingAngle`), and so is `<` without `>` (`IncompleteAddress`).
+- With `allowDomainLiteral` off, a bare IP address (`user@192.0.2.1`) is rejected too.
+- `a@[8.8.8.8]<b@x.com>` reports `MultipleOpeningAngle` instead of `ParserConfusion`.
 - **Input that is not valid UTF-8 is rejected** (`InvalidUtf8Encoding`).
 - `ß`, `ς` and the zero-width joiners encode the same with and without `ext-intl` (`straße.de` is `xn--strae-oqa.de`).
 - The message for a long domain label says "must not be longer than 63 octets"; it said "less than", but 63 is allowed.
@@ -74,7 +76,7 @@ Checks that could be bypassed:
 - A truncated UTF-8 sequence hid the comma or quote after it.
 - The global-range IP check missed full-width digits, a trailing dot and, before PHP 8.2, several reserved ranges.
 - Source routes were not checked. They must be an RFC 5322 §4.4 obs-domain-list, and `allowUtf8Domain` applies to them.
-- A leading, trailing or doubled dot next to a quoted word was accepted (`."x"@a.com`, `"a". @b.com`).
+- A leading, trailing or doubled dot next to a quoted word was accepted (`."x"@a.com`, `"a". @b.com`). `rfc2822()` still accepts them.
 - `validateDisplayNamePhrase` checked only the last word of a name.
 - 8,000 spaces took seconds to parse; time is now linear.
 - A `localPartNormalizer` callback could change the rules for the rest of a running parse, through `setOptions()` or a setter. It was also called for text that `parseSingle()` ignores.
