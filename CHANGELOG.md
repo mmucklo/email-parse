@@ -4,7 +4,7 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [3.10.0]
 
 Correctness release driven by exhaustive bounded testing (every input up to a fixed length over representative character classes, checked against an RFC 5322 grammar oracle and round-trip invariants). **Heads-up:** a few malformed forms that were accepted are now rejected (see Changed and Fixed), the RFC presets now reject a trailing root-label dot, `rfc5321()`, `rfc5322()` and `rfc2822()` reject U-label domains, every preset rejects a `>` with no `<`, `rfc5321()` and `rfc6531()` reject a quoted word mixed with other words (`"a".b@x`), and those two and `rfc5322()` reject a display name without angle brackets (`John j@x.com`).
 
