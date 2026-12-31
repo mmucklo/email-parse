@@ -22,10 +22,7 @@ jobs:
           - '8.5'
         experimental:
           - false
-        # PHP 8.6 is not yet released (stable ~Nov 2026); test against nightly
-        # builds so removed/deprecated functions surface early, but allow it to
-        # fail — nightly breakage and PHPUnit 9.6's own deprecations must not
-        # block PRs.
+        # 8.6 may fail: PHPUnit 9.6 and other dev dependencies do not support it yet.
         include:
           - php-version: '8.6'
             experimental: true
@@ -55,8 +52,7 @@ jobs:
           key: ${{ runner.os }}-composer-${{ matrix.php-version }}-${{ hashFiles('**/composer.lock') }}
           restore-keys: ${{ runner.os }}-composer-${{ matrix.php-version }}-
 
-      # Dev dependencies may not yet declare support for the unreleased PHP 8.6;
-      # ignore only the php upper-bound so the suite can still run there.
+      # Ignores only the upper bound on PHP, for 8.6.
       - name: Install dependencies
         run: composer install --prefer-dist --no-progress ${{ matrix.experimental && '--ignore-platform-req=php+' || '' }}
 
@@ -79,7 +75,7 @@ jobs:
           coverage: xdebug
 
       - name: Install dependencies
-        run: composer install --prefer-dist --no-progress --no-suggest
+        run: composer install --prefer-dist --no-progress
 
       - name: Run test suite with coverage
         run: bin/phpunit --coverage-clover=coverage.xml --coverage-text
@@ -153,7 +149,7 @@ jobs:
           coverage: none
 
       - name: Install dependencies
-        run: composer install --prefer-dist --no-progress --no-suggest
+        run: composer install --prefer-dist --no-progress
 
       - name: Run PHP CS Fixer
         run: bin/php-cs-fixer fix --dry-run --diff --verbose
@@ -174,7 +170,7 @@ jobs:
           coverage: none
 
       - name: Install dependencies
-        run: composer install --prefer-dist --no-progress --no-suggest
+        run: composer install --prefer-dist --no-progress
 
       - name: Run PHPStan
         run: bin/phpstan analyse --memory-limit=512M --error-format=github
@@ -196,7 +192,7 @@ jobs:
           coverage: none
 
       - name: Install dependencies
-        run: composer install --prefer-dist --no-progress --no-suggest
+        run: composer install --prefer-dist --no-progress
 
       - name: Run Psalm
         run: bin/psalm --memory-limit=512M --output-format=github
