@@ -88,10 +88,13 @@ readable:
 | `QUOTE` | `handleStateQuote` | Quoted-string local-part or display name |
 | `COMMENT` | `handleStateComment` | Nested `( ... )` comments |
 
-`handleStateAddress` further delegates the per-character work to
-`handleAddressWhitespace` (CFWS/folding), `handleAddressAt` (the `@` boundary),
-and `handleAddressNonAtext` (punctuation and specials). `addAddress()` builds the
-public output array; its shape is independent of the context object.
+`handleStateAddress` further delegates by character: `handleAddressAtext` reads a
+whole atom, `handleAddressWhitespace` handles CFWS and folding, `handleAddressDot`
+the period, `handleAddressAt` the `@` boundary, and `handleAddressSpecial` the
+other specials. `addAddress()` validates the domain (`validateDomain`), the
+structure, the local part (`applyLocalPartRules`) and the lengths, then
+`buildAddress()` builds the public output array; its shape is independent of the
+context object.
 
 ## ParseContext
 
