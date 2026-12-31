@@ -61,6 +61,9 @@ class Parse implements LoggerAwareInterface
 
     private const COMMENT_NESTING = ['(' => 1, ')' => -1];
 
+    /** What means the same anywhere in a source route: atext, and what joins its domains (RFC 5322 §4.4). */
+    private const ROUTE_TEXT = self::ATEXT + ['.' => true, '@' => true, ',' => true];
+
     /** The full set of whitespace characters, as a lookup map (RFC 5234 WSP + CR/LF). */
     private const WHITESPACE = [' ' => true, "\t" => true, "\r" => true, "\n" => true];
 
@@ -340,7 +343,7 @@ class Parse implements LoggerAwareInterface
         // A truncated UTF-8 sequence must not take the delimiter after it along, so
         // malformed input is split with every stray byte on its own.
         $malformed = $this->isMalformed($emails, $encoding);
-        $chars = $malformed ? $this->splitMalformed($emails) : mb_str_split($emails, 1, $encoding);
+        $chars = $this->splitCharacters($emails, $encoding, $malformed);
         $ctx = $this->createContext($emails, $multiple, $chars);
         $len = $ctx->len;
 
@@ -412,8 +415,11 @@ class Parse implements LoggerAwareInterface
     }
 
     /** @return array<int, string> */
-    private function splitMalformed(string $emails): array
+    private function splitCharacters(string $emails, string $encoding, bool $malformed): array
     {
+        if (!$malformed) {
+            return mb_str_split($emails, 1, $encoding);
+        }
         preg_match_all(self::UTF8_CHAR, $emails, $matches);
 
         return $matches[0];
@@ -688,9 +694,8 @@ class Parse implements LoggerAwareInterface
                 $ctx->skipEscaped = false;
             } elseif ($ctx->skipQuote || $ctx->skipCommentLevel > 0) {
                 $this->skipInside($ctx, $curChar);
-            } elseif (isset(self::SKIP_OPENERS[$curChar]) && $this->skipOpens($ctx, $curChar, $i)) {
-                continue;
-            } elseif ($this->endsElement($ctx, $curChar) && (!$ctx->skipLiteral || $ctx->options->separatorEndsDomainLiteral)) {
+            } elseif ((!isset(self::SKIP_OPENERS[$curChar]) || !$this->skipOpens($ctx, $curChar, $i))
+                && $this->endsElement($ctx, $curChar) && (!$ctx->skipLiteral || $ctx->options->separatorEndsDomainLiteral)) {
                 $ctx->state = ParserState::END_ADDRESS;
                 $end = $i;
 
@@ -1474,13 +1479,13 @@ class Parse implements LoggerAwareInterface
      */
     private function handleStateObsRoute(ParseContext $ctx, string $curChar, int $i): int
     {
-        if (isset(self::ATEXT[$curChar]) && !$ctx->commentEscaped) {
-            $atom = $this->readRouteAtom($ctx, $i);
-            if ($atom !== '') {
-                $ctx->originalAddress .= $atom;
-                $ctx->obsRoute .= $atom;
+        if (isset(self::ROUTE_TEXT[$curChar]) && !$ctx->commentEscaped) {
+            $text = $this->readRouteText($ctx, $i);
+            if ($text !== '') {
+                $ctx->originalAddress .= $text;
+                $ctx->obsRoute .= $text;
 
-                return $i + strlen($atom) - 1;
+                return $i + strlen($text) - 1;
             }
         }
         $this->handleRouteSpecial($ctx, $curChar, $i);
@@ -1538,16 +1543,16 @@ class Parse implements LoggerAwareInterface
         }
     }
 
-    /** The atext (RFC 5322 §3.2.3) at $i, up to a separator: it means the same anywhere in a route. */
-    private function readRouteAtom(ParseContext $ctx, int $i): string
+    /** The ROUTE_TEXT at $i, up to a separator. */
+    private function readRouteText(ParseContext $ctx, int $i): string
     {
-        $atom = '';
-        while (isset(self::ATEXT[$c = $ctx->chars[$i] ?? '']) && !isset($ctx->separators[$c]) && !isset($ctx->allowedWhitespace[$c])) {
-            $atom .= $c;
+        $text = '';
+        while (isset(self::ROUTE_TEXT[$c = $ctx->chars[$i] ?? '']) && !$this->endsElement($ctx, $c)) {
+            $text .= $c;
             ++$i;
         }
 
-        return $atom;
+        return $text;
     }
 
     /** Follows comments, with their quoted-pairs, and domain literals through a source route. */

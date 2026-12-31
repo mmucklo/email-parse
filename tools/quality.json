@@ -7,7 +7,7 @@
     "Parse::handleStateAddress NPathComplexity": 324,
     "Parse::handleStateComment CyclomaticComplexity": 11,
     "Parse::handleWhitespaceBeforeComment CyclomaticComplexity": 12,
-    "Parse::parseInternal CyclomaticComplexity": 12,
+    "Parse::parseInternal CyclomaticComplexity": 11,
     "Parse::quotedContentError CyclomaticComplexity": 11,
     "Parse::resumeWord CyclomaticComplexity": 11,
     "Parse::routeCloses CyclomaticComplexity": 12,
