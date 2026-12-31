@@ -17,26 +17,50 @@ An error is a `ParseErrorCode` with parameters, and the text is made from them. 
 allows translations, lets a framework use its own translator, and lets a port to
 another language share `tests/testspec.yml`. `invalid_reason` stays English by default.
 
-- [ ] `ParsedEmailAddress::$messageParameters`: the named parameters of the message (`['limit' => 64]`), or `[]`.
-- [ ] A `MessageProvider` interface that makes the text from the code and the parameters, with `EnglishMessageProvider` as the default.
+- [ ] `ParsedEmailAddress::$messageParameters` (`array<string, scalar>`): the parameters of the message (`['limit' => 64]`), or `[]`. They are named, not positional, because word order differs between languages.
+- [ ] A `MessageProvider` interface that makes the text from the code and the parameters. `EnglishMessageProvider` is the default; another one can be passed to `Parse`.
+  ```php
+  interface MessageProvider
+  {
+      /** @param array<string, scalar> $parameters */
+      public function message(ParseErrorCode $code, array $parameters = [], ?string $locale = null): string;
+  }
+  ```
 - [ ] `testspec.yml` checks codes and parameters, not the text.
 
-## Later 4.x
+## v4.2: DNS
 
-- [ ] DNS/MX lookup through a `DnsValidator` callback, off by default.
-- [ ] Compare a domain with a list of names to protect (`Spoofchecker::areConfusable()`).
-- [ ] Group syntax (RFC 6854, `Name: a@b.com, c@d.com;`): the members are added to `emailAddresses`, and `ParseResult::groups()` returns the groups.
+- [ ] DNS/MX lookup through a `DnsValidator` callback interface. Off by default, because lookups are slow. Adds a parameter to the `Parse` constructor.
+
+## v4.3: groups and look-alike domains
+
+- [ ] Group syntax (RFC 6854, `Name: a@b.com, c@d.com;`, and the empty group `Name:;`). The members are added to `emailAddresses`, each with an optional `->group` name. `ParseResult::groups()` returns the groups, empty ones included, as `ParsedGroup { string $name; ParsedEmailAddress[] $addresses }`. This adds to the output without changing it, so it does not need a major version.
+- [ ] Compare a domain with a list of names to protect (`Spoofchecker::areConfusable()`). How the caller passes the list is not designed yet.
 
 ## v5.0
 
 - [ ] Remove `Parse::parse()`, `getInstance()` and `setOptions()`.
+- [ ] Make the `$options` and `$logger` properties of `Parse` `readonly`, once `setOptions()` is gone.
 - [ ] Remove the `ParseOptions` getters that 4.0 deprecates.
 
-## Ideas
+## Backlog
 
-- Group the many `ParseOptions` constructor parameters into value objects. Breaking.
-- Move validation and IDNA conversion out of `Parse` into classes of their own.
-- Symfony and Laravel packages.
-- Use less memory for very large inputs: the array of characters takes most of it.
-- Move the reference tables of the README into `docs/`.
-- Mutation score of 85% or more (`composer infect`).
+No version assigned.
+
+Code:
+- [ ] Group the many `ParseOptions` constructor parameters into value objects, such as `LocalPartRules` and `DomainRules`. Breaking, so 5.0 at the earliest.
+- [ ] Move validation, IDNA conversion and NFC out of `Parse` into classes of their own.
+- [ ] Keep the characters and their count in one place: the parse loop and `ParseContext` both hold them. Measure the speed first.
+- [ ] Use less memory for very large inputs, by reading in chunks: the array of characters takes most of it.
+
+Tests:
+- [ ] Mutation score of 85% or more (`composer infect`).
+- [ ] Line coverage of 95% or more for the whole project.
+
+Integrations and ports:
+- [ ] `mmucklo/email-parse-symfony` (`Constraint` and `ConstraintValidator`) and `mmucklo/email-parse-laravel` (validation rule and service provider), in repositories of their own. They wrap the typed API of 4.0 and use the framework's translator as the `MessageProvider`.
+- [ ] A PSR-14 `ParsedAddressEvent`, for observability.
+- [ ] Ports to other languages, such as JavaScript and Python. `tests/testspec.yml` is the shared test suite, `ARCHITECTURE.md` describes the algorithm, and `ParseErrorCode` identifies the errors.
+
+Documentation:
+- [ ] Move the reference tables of the README into `docs/`.
