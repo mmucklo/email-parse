@@ -8,6 +8,7 @@ parameters:
         - tests
         - rector
         - fuzz
+        - tools
     excludePaths:
         - tests/fixtures
         - vendor

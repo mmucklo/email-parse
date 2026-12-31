@@ -8,7 +8,7 @@ Thank you for your interest in contributing!
 git clone git@github.com:mmucklo/email-parse.git
 cd email-parse
 composer install
-composer ci     # cs:check + PHPStan level 8 + PHPUnit
+composer ci     # cs:check + PHPStan level 8 + PHPMD + PHPUnit
 ```
 
 ## Running tests
@@ -21,7 +21,9 @@ composer bench            # PhpBench performance benchmarks
 composer stan             # PHPStan level 8
 composer cs:check         # PHP CS Fixer (dry-run)
 composer cs:fix           # PHP CS Fixer (auto-fix)
-composer ci               # Full CI: cs:check → stan → test
+composer quality          # PHPMD: fails when a complexity score gets worse
+composer quality:report   # Conditions, paths, coverage and CRAP score per method
+composer ci               # Full CI: cs:check → stan → quality → test
 ```
 
 ## Adding test cases
@@ -37,6 +39,10 @@ The project uses PHP CS Fixer with the committed `.php-cs-fixer.dist.php` config
 ## Static analysis
 
 PHPStan runs at level 8. If your change introduces a new type issue, either fix it or — if it's a tool limitation (e.g. a generic not expressible in PHP) — add it to `phpstan-baseline.neon` via `bin/phpstan analyse --generate-baseline`.
+
+## Complexity
+
+`composer quality` runs PHPMD and compares every score over its limit (10 conditions or 200 paths per method, for example) with the one recorded in `tools/quality.json`. It fails when a score rises or a new one passes its limit. After simplifying something, run `composer quality:update` to record the lower score. CI also checks for duplicated code.
 
 ## Pull requests
 

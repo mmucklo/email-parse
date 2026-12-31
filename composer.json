@@ -34,6 +34,7 @@
     "symfony/yaml": "^6.4|^7.2",
     "infection/infection": "^0.29.8",
     "phpbench/phpbench": "^1.4",
+    "phpmd/phpmd": "^3.0",
     "vimeo/psalm": "^6.0",
     "nikic/php-fuzzer": "^0.0.11",
     "rector/rector": "^2.0"
@@ -70,6 +71,12 @@
     "cs:fix": "php-cs-fixer fix",
     "stan": "phpstan analyse --memory-limit=512M",
     "psalm": "psalm --memory-limit=512M",
+    "quality": "@php tools/quality.php",
+    "quality:update": "@php tools/quality.php --update",
+    "quality:report": [
+      "XDEBUG_MODE=coverage phpunit --coverage-clover=coverage.xml",
+      "@php tools/quality.php --coverage=coverage.xml"
+    ],
     "infect": "XDEBUG_MODE=coverage infection --threads=max",
     "fuzz": [
       "@php -r \"@mkdir('fuzz/corpus'); foreach (glob('fuzz/seeds/*') as \\$f) { @copy(\\$f, 'fuzz/corpus/' . basename(\\$f)); }\"",
@@ -81,6 +88,7 @@
     "ci": [
       "@cs:check",
       "@stan",
+      "@quality",
       "@test"
     ]
   }

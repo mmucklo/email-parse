@@ -91,6 +91,9 @@ jobs:
           SEED: '1'
         run: bin/phpunit --coverage-clover=coverage.xml --coverage-text
 
+      - name: Report complexity and CRAP score per method
+        run: php tools/quality.php --coverage=coverage.xml >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v5
         with:
@@ -162,6 +165,32 @@ jobs:
 
       - name: Run Psalm
         run: bin/psalm --memory-limit=512M --output-format=github
+
+  quality:
+    name: Code Quality (PHPMD, phpcpd)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4' # phpcpd needs 8.4
+          extensions: mbstring, intl
+          coverage: none
+
+      - name: Install dependencies
+        run: composer install --prefer-dist --no-progress
+
+      - name: Complexity, size and bug-prone patterns
+        run: composer quality
+
+      - name: Duplicated code
+        run: |
+          composer global require --no-progress systemsdk/phpcpd:9.3.0
+          "$(composer global config bin-dir --absolute --quiet)/phpcpd" --min-lines 5 --min-tokens 50 src
 
   benchmarks:
     name: Benchmarks (vs base)

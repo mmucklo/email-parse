@@ -1,0 +1,4 @@
+# PDepend measures the code for PHPMD. Its file cache can return the old score of a changed method.
+pdepend:
+  cache:
+    driver: memory
