@@ -3,32 +3,21 @@
 namespace Email;
 
 /**
- * Per-parse mutable state for {@see Parse::parse()}.
+ * State of one parse: the input, its configuration, and what was read of the
+ * current address. Each parse has its own, so a localPartNormalizer callback can
+ * use the parser that called it.
  *
- * Holds the input snapshot and hoisted config, the state-machine control
- * variables, and the ~24-field address accumulator that the state handlers
- * read and mutate as they walk the input character by character.
- *
- * A fresh instance is created for every parse() call and is never stored on the
- * Parse instance, so the parser stays reentrant: a caller-supplied
- * localPartNormalizer closure may call back into parse() mid-parse without
- * clobbering the outer parse's state.
- *
- * The accumulator property names mirror the historical $emailAddress array keys
- * so they thread through the validation helpers unchanged; the public output
- * array shape is built separately in {@see Parse::addAddress()} and is
- * unaffected by this object.
- *
- * @internal Implementation detail of {@see Parse}. The field shape is not a
- *           stable API and may change between minor versions.
+ * @internal
  */
 final class ParseContext
 {
+    /** atext (RFC 5322 §3.2.3), for a character class delimited with `/`. */
+    public const ATEXT_CLASS = 'A-Za-z0-9!#$%&\'*+\-\/=?^_`{|}~';
+
     /** Non-ASCII that is not accepted as atext: separators, controls, format characters (ZWNJ/ZWJ excepted). */
     public const UTF8_NOT_ATEXT = '/[^\x00-\x7F\p{L}\p{M}\p{N}\p{P}\p{S}\x{200C}\x{200D}]/u';
 
-    // --- Per-parse input snapshot and hoisted config (set once in parse(),
-    //     never reset between addresses). ---
+    // --- Input and configuration, set once ---
 
     /** @var array<int, string> The input split into characters (see parse()). */
     public $chars = [];
@@ -76,16 +65,13 @@ final class ParseContext
      */
     public $whitespace_run_end = 0;
 
-    // --- Loop control state (state/subState reset per address by parse()). ---
+    // --- Position in the state machine ---
     /** Current parser state (one of Parse::STATE_*).
      * @var int */
     public $state = 0;
 
     /**
-     * Current parser sub-state within an addr-spec (one of Parse::STATE_*).
-     * Initialized by the constructor / resetAddress(); the literal 0 default is
-     * STATE_TRIM, not a valid starting sub-state (which is STATE_START), so it
-     * must never be relied on un-initialized.
+     * Part of the address being read (one of Parse::STATE_*).
      * @var int
      */
     public $subState = 0;
@@ -94,7 +80,7 @@ final class ParseContext
      * @var int */
     public $commentNestLevel = 0;
 
-    // --- Accumulator fields (reset per address via resetAddress()). ---
+    // --- The current address, cleared by resetAddress() ---
     /** Raw address as given, comments included.
      * @var string */
     public $original_address = '';
@@ -357,26 +343,19 @@ final class ParseContext
      */
     public function __construct(int $state, int $subState)
     {
-        // Requiring the initial states makes an un-initialized context
-        // unrepresentable. The accumulator defaults are their reset values.
         $this->state = $state;
         $this->subState = $subState;
     }
 
     /**
-     * Resets every accumulator field to its initial value, reusing the instance
-     * for the next address in a multi-address parse (matches the historical
-     * "rebuild the $emailAddress array" behaviour).
+     * Clears the current address for the next one of the list. The skip fields are
+     * left out: enterSkipAhead() sets them all.
      *
      * @param int $state    Parser state to start the next address in (Parse::STATE_*).
      * @param int $subState Addr-spec sub-state to start it in (Parse::STATE_*).
      */
     public function resetAddress(int $state, int $subState): void
     {
-        // Loop-control state, reset here so every per-address field has a single
-        // source of truth. commentNestLevel in particular has no other reset:
-        // leaving it out would let an unterminated comment leak into the next
-        // address in a batch, self-healing only because '(' reassigns it to 1.
         $this->state = $state;
         $this->subState = $subState;
         $this->commentNestLevel = 0;

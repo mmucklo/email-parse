@@ -6,16 +6,14 @@ use Email\ParseErrorCode as Err;
 use Psr\Log\LoggerInterface;
 
 /**
- * Class Parse.
+ * Parses email addresses character by character. ARCHITECTURE.md describes the states.
  */
 class Parse
 {
-    // Constants for the state-machine of the parser
     private const STATE_TRIM = 0;
     private const STATE_QUOTE = 1;
     private const STATE_ADDRESS = 2;
     private const STATE_COMMENT = 3;
-    // 4 was STATE_NAME: never assigned (display names accumulate in STATE_START).
     private const STATE_LOCAL_PART = 5;
     private const STATE_DOMAIN = 6;
     private const STATE_AFTER_DOMAIN = 7;
@@ -23,12 +21,13 @@ class Parse
     private const STATE_SKIP_AHEAD = 9;
     private const STATE_END_ADDRESS = 10;
     private const STATE_START = 11;
+    private const STATE_OBS_ROUTE = 12;
 
     /**
      * RFC 5322 §4.4 obs-domain-list: "@" domain *("," [CFWS] ["@" domain]). A
      * domain is a dot-atom (atext §3.2.3, plus UTF-8 per RFC 6532 §3.2) or a literal.
      */
-    private const OBS_DOMAIN_LIST = '/\A@(?<d>(?<w>(?:[ \t]|\r\n[ \t]|(?<c>\((?:[^()\\\\\x00-\x08\x0A-\x1F\x7F]|\r\n[ \t]|\\\\[^\x00-\x08\x0A-\x1F\x7F]|(?&c))*+\)))*+)(?:(?<a>[A-Za-z0-9!#$%&\'*+\-\/=?^_`{|}~\x80-\xFF]++)(?:(?&w)\.(?&w)(?&a))*+|\[[\x20-\x5A\x5E-\x7E]*\])(?&w))(?:,(?&w)(?:@(?&d))?)*+\z/D';
+    private const OBS_DOMAIN_LIST = '/\A@(?<d>(?<w>(?:[ \t]|\r\n[ \t]|(?<c>\((?:[^()\\\\\x00-\x08\x0A-\x1F\x7F]|\r\n[ \t]|\\\\[^\x00-\x08\x0A-\x1F\x7F]|(?&c))*+\)))*+)(?:(?<a>[' . ParseContext::ATEXT_CLASS . '\x80-\xFF]++)(?:(?&w)\.(?&w)(?&a))*+|\[[\x20-\x5A\x5E-\x7E]*\])(?&w))(?:,(?&w)(?:@(?&d))?)*+\z/D';
 
     /** One well-formed UTF-8 character (RFC 3629 §4), else a single byte. */
     private const UTF8_CHAR = '/[\x00-\x7F]|[\xC2-\xDF][\x80-\xBF]|\xE0[\xA0-\xBF][\x80-\xBF]|[\xE1-\xEC\xEE\xEF][\x80-\xBF]{2}|\xED[\x80-\x9F][\x80-\xBF]|\xF0[\x90-\xBF][\x80-\xBF]{2}|[\xF1-\xF3][\x80-\xBF]{3}|\xF4[\x80-\x8F][\x80-\xBF]{2}|[\x80-\xFF]/s';
@@ -78,14 +77,6 @@ class Parse
     private const WHITESPACE = [' ' => true, "\t" => true, "\r" => true, "\n" => true];
 
     /**
-     * Absorbs the obsolete source-route prefix inside angle-addr
-     * (RFC 5322 §4.4 obs-route: `"<" obs-domain-list ":" addr-spec ">"`).
-     * Consumes characters from the leading `@` up to the `:` terminator,
-     * then resumes normal addr-spec parsing.
-     */
-    private const STATE_OBS_ROUTE = 12;
-
-    /**
      * @var ?Parse
      */
     protected static $instance;
@@ -101,6 +92,13 @@ class Parse
     protected $options;
 
     /**
+     * What the running parse started with; a localPartNormalizer callback can call setOptions().
+     *
+     * @var ?ParseOptions
+     */
+    private $runningOptions;
+
+    /**
      * Lazily-created intl Spoofchecker, reused across a batch (see detectConfusableDomain).
      * @var ?\Spoofchecker
      */
@@ -114,11 +112,9 @@ class Parse
     private $typedDepth = 0;
 
     /**
-     * Allow Parse to be instantiated as a singleton.
+     * A shared instance with the default options.
      *
      * @deprecated 3.10 Use `new Parse($logger, $options)`. Removed in 5.0.
-     *
-     * @return Parse The instance
      */
     public static function getInstance(): Parse
     {
@@ -131,12 +127,7 @@ class Parse
         return self::$instance;
     }
 
-    /**
-     * Constructor.
-     *
-     * @param LoggerInterface|null $logger  PSR-3 compliant logger
-     * @param ParseOptions|null    $options Parser configuration options
-     */
+    /** Without $options, `%` and `!` are banned and the other rules are those of `new ParseOptions()`. */
     public function __construct(
         ?LoggerInterface $logger = null,
         ?ParseOptions $options = null
@@ -174,12 +165,10 @@ class Parse
     }
 
     /**
-     * Allows for post-construct injection of a logger.
-     *
      * In 4.0 this implements Psr\Log\LoggerAwareInterface and returns void:
      * do not chain on the return value.
      *
-     * @param LoggerInterface $logger PSR-3 compliant logger
+     * @param LoggerInterface $logger
      */
     public function setLogger($logger): Parse
     {
@@ -202,17 +191,12 @@ class Parse
         return $this;
     }
 
-    /**
-     * @return ParseOptions
-     */
     public function getOptions(): ParseOptions
     {
         return $this->options;
     }
 
     /**
-     * Abstraction to prevent logging when there's no logger.
-     *
      * @param mixed  $level
      * @param string $message
      */
@@ -221,16 +205,7 @@ class Parse
         ($nullsafeVariable1 = $this->logger) ? $nullsafeVariable1->log($level, $message) : null;
     }
 
-    /**
-     * Validates IP address with global range check.
-     *
-     * For PHP 8.2+, uses FILTER_FLAG_GLOBAL_RANGE constant.
-     * For PHP 8.1, manually checks if IP is in global range.
-     *
-     * @param string $ip The IP address to validate
-     * @param int $ipType FILTER_FLAG_IPV4 or FILTER_FLAG_IPV6
-     * @return bool True if IP is valid and in global range, false otherwise
-     */
+    /** @param int $ipType FILTER_FLAG_IPV4 or FILTER_FLAG_IPV6 */
     private function validateIpGlobalRange(string $ip, int $ipType): bool
     {
         // filter_var() judges an embedded IPv4 (RFC 5321 §4.1.3 IPv6v4-comp) by its spelling.
@@ -238,9 +213,7 @@ class Parse
             $ip = implode(':', str_split(bin2hex($packed), 4));
         }
 
-        // PHP 8.2+ exposes FILTER_FLAG_GLOBAL_RANGE. Look it up via constant() so
-        // static analyzers running against a PHP 8.1 baseline do not flag it as
-        // an undefined reference.
+        // PHP 8.2+. constant() keeps static analysis of older versions quiet.
         if (defined('FILTER_FLAG_GLOBAL_RANGE')) {
             /** @var int $globalRangeFlag */
             $globalRangeFlag = constant('FILTER_FLAG_GLOBAL_RANGE');
@@ -346,65 +319,20 @@ class Parse
     }
 
     /**
-     * Parses a list of 1 to n email addresses separated by space or comma.
-     *
-     * Compliance level is controlled by the ParseOptions passed to the constructor:
-     *   - ParseOptions::rfc5321()  — RFC 5321 Mailbox (strict ASCII, SMTP-compatible)
-     *   - ParseOptions::rfc6531()  — RFC 6531/6532 (full UTF-8, NFC normalization)
-     *   - ParseOptions::rfc5322()  — RFC 5322 addr-spec with obs-local-part (recommended default)
-     *   - ParseOptions::rfc2822()  — RFC 2822 maximum compatibility
-     *   - new ParseOptions()       — Legacy v2.x behavior
-     *
-     * Quoted strings in the middle of an address (e.g. test"test"test@xyz.com)
-     * are tolerated by the parser but obs-local-part is only accepted when
-     * ParseOptions::$allowObsLocalPart is true (RFC 5322 §4.4).
-     * Backslash-escaping outside of quotes (test\@test@xyz.com) is not supported;
-     * write it as "test\@test"@xyz.com instead (RFC 5322 §3.2.4).
-     *
-     * Here are a few other examples:
-     *
-     *  "John Q. Public" <johnpublic@xyz.com>
-     *  this.is.an.address@xyz.com
-     *  how-about-an-ip@[8.8.8.8]
-     *  how-about-comments(this is a comment!!)@xyz.com
+     * One address, or a list of them, as arrays.
      *
      * @deprecated 3.10 Use parseSingle(), parseMultiple() or parseStream(); call
      *             ->toArray() on the result for this array shape. Removed in 5.0.
      *
-     * @param string $emails   List of email addresses separated by comma or space if multiple
-     * @param bool   $multiple (optional, default: true) Whether to parse for multiple email addresses or not
-     * @param string $encoding (optional, default: 'UTF-8') Character encoding of the $emails input string
+     * @param string $emails
+     * @param bool   $multiple whether $emails is a list, split at the separators of the options
+     * @param string $encoding of $emails
      *
-     * @return array if ($multiple):
-     *               array('success' => boolean, // true only if all addresses are valid
-     *               'reason' => string|null, // failure summary if any address is invalid, null otherwise
-     *               'email_addresses' =>
-     *               array('address' => string, // canonical address, comments stripped
-     *               'original_address' => string, // raw address as given, comments included
-     *               'simple_address' => string, // local-part@domain-part (e.g. someone@somewhere.com)
-     *               'name' => string, // display name including quotes (e.g.: "John Q. Public")
-     *               'name_parsed' => string, // display name without quotes (e.g.: John Q. Public)
-     *               'local_part' => string, // local-part including quotes if quoted (e.g. "john")
-     *               'local_part_parsed' => string, // local-part without quotes (e.g. john)
-     *               'domain' => string, // domain after '@' (may be Unicode/U-label)
-     *               'domain_ascii' => string|null, // punycode A-label domain when includeDomainAscii=true
-     *               'ip' => string, // IP address if domain-literal used (e.g. 8.8.8.8)
-     *               'domain_part' => string, // domain or [IP] as it appears after '@'
-     *               'invalid' => boolean, // true if the address failed validation
-     *               'invalid_reason' => string|null, // reason for failure, null if valid
-     *               'invalid_reason_code' => ParseErrorCode|null, // structured error code, null if valid
-     *               'comments' => array), // extracted RFC 5322 comments (e.g. ['note'])
-     *               array( .... ) // the next email address matched
-     *               )
-     *               else:
-     *               array('address' => string, 'original_address' => string,
-     *               'simple_address' => string, 'name' => string, 'name_parsed' => string,
-     *               'local_part' => string, 'local_part_parsed' => string,
-     *               'domain' => string, 'domain_ascii' => string|null,
-     *               'ip' => string, 'domain_part' => string,
-     *               'invalid' => boolean, 'invalid_reason' => string|null,
-     *               'invalid_reason_code' => ParseErrorCode|null, 'comments' => array)
-     *               endif;
+     * @return array<string, mixed> With $multiple:
+     *                              - success (bool): every address is valid, and there is one
+     *                              - reason (?string)
+     *                              - email_addresses: a list of the arrays below
+     *                              Else one address, as ParsedEmailAddress::toArray() returns it.
      */
     public function parse($emails, $multiple = true, $encoding = 'UTF-8'): array
     {
@@ -414,9 +342,28 @@ class Parse
 
         // A truncated UTF-8 sequence must not take the delimiter after it along, so
         // malformed input is split with every stray byte on its own.
-        $malformed = $this->isMalformed($emails, $encoding);
+        $malformed = in_array(strtoupper($encoding), ['UTF-8', 'UTF8'], true) && !mb_check_encoding($emails, 'UTF-8');
         $chars = $this->splitCharacters($emails, $encoding, $malformed);
         $ctx = $this->createContext($emails, $multiple, $chars);
+
+        $outer = $this->runningOptions;
+        $this->runningOptions = $ctx->options;
+
+        try {
+            return $this->parseCharacters($ctx, $malformed);
+        } finally {
+            $this->runningOptions = $outer;
+        }
+    }
+
+    /**
+     * Reads the input character by character.
+     *
+     * @return array<string, mixed>
+     */
+    private function parseCharacters(ParseContext $ctx, bool $malformed): array
+    {
+        $chars = $ctx->chars;
         $len = $ctx->len;
 
         $emailAddresses = [];
@@ -442,7 +389,7 @@ class Parse
 
             if (self::STATE_END_ADDRESS === $ctx->state) {
                 $invalidCount += $this->addElement($emailAddresses, $ctx, $i);
-                if (!$multiple) {
+                if (!$ctx->multiple) {
                     // Text after the address is ignored.
                     return $emailAddresses[0];
                 }
@@ -450,16 +397,13 @@ class Parse
             }
 
             if ($ctx->invalid && self::STATE_SKIP_AHEAD !== $ctx->state) {
-                $this->skipInvalid($ctx, $curChar, $i);
+                // Once per bad address: the message holds the whole input.
+                $this->log('debug', "Email\\Parse->parse - invalid - {$ctx->invalid_reason}\n\$ctx->original_address {$ctx->original_address}\n\$emails: {$ctx->emails}");
+                $this->enterSkipAhead($ctx, $curChar, $i);
             }
         }
 
         return $this->finishInput($emailAddresses, $ctx, $i, $invalidCount);
-    }
-
-    private function isMalformed(string $emails, string $encoding): bool
-    {
-        return in_array(strtoupper($encoding), ['UTF-8', 'UTF8'], true) && !mb_check_encoding($emails, 'UTF-8');
     }
 
     /**
@@ -474,16 +418,6 @@ class Parse
         }
 
         return $this->addAddress($emailAddresses, $ctx, $i) ? 1 : 0;
-    }
-
-    /**
-     * Called once per bad address: the message holds the whole input, so building it
-     * for every remaining character would be O(n^2).
-     */
-    private function skipInvalid(ParseContext $ctx, string $curChar, int $i): void
-    {
-        $this->log('debug', "Email\\Parse->parse - invalid - {$ctx->invalid_reason}\n\$ctx->original_address {$ctx->original_address}\n\$emails: {$ctx->emails}");
-        $this->enterSkipAhead($ctx, $curChar, $i);
     }
 
     /** @return array<int, string> */
@@ -552,7 +486,7 @@ class Parse
             case self::STATE_COMMENT:
                 return $this->handleStateComment($ctx, $curChar, $i);
             default:
-                // Shouldn't ever get here - what is $ctx->state?
+                // Unreachable: every state has a case above.
                 $ctx->original_address .= $curChar;
                 $ctx->fail('Error during parsing', Err::ParseError());
                 $this->log('error', "Email\\Parse->parse - error during parsing - \$state: {$ctx->state}\n\$subState: {$ctx->subState}\n\$i: {$i}\n\$curChar: {$curChar}");
@@ -1428,14 +1362,13 @@ class Parse
     }
 
     /**
-     * STATE_ADDRESS non-atext handling — UTF-8 domain/local-part characters
-     * (punycode-tested for the domain) plus rejection of other stray bytes.
+     * STATE_ADDRESS: UTF-8, and characters that belong to no token.
      */
     private function handleAddressNonAtext(ParseContext $ctx, string $curChar): void
     {
         switch ($ctx->subState) {
             case self::STATE_DOMAIN:
-                if ($this->isUtf8Char($curChar) || $this->isDomainChar($ctx, $curChar)) {
+                if ($this->isUtf8Char($curChar)) {
                     $ctx->domain .= $curChar;
                 } else {
                     $ctx->fail("Invalid character found in domain of email address (please put in quotes if needed): '{$curChar}'", Err::InvalidCharacterInDomain());
@@ -1458,20 +1391,6 @@ class Parse
                 break;
             default:
                 $ctx->fail("Invalid character found in email address (please put in quotes if needed): '{$curChar}'", Err::InvalidCharacterInAddress());
-        }
-    }
-
-    /** Whether Punycode maps the character to the traditional domain name characters. */
-    private function isDomainChar(ParseContext $ctx, string $curChar): bool
-    {
-        try {
-            $punycoded = idn_to_ascii($curChar);
-
-            return $punycoded !== false && preg_match('/[a-z0-9\-]/', $punycoded) === 1;
-        } catch (\Exception $e) {
-            $this->log('warning', "Email\\Parse->parse - exception trying to convert character '{$curChar}' to punycode\n\$ctx->original_address: {$ctx->original_address}\n\$emails: {$ctx->emails}");
-
-            return false;
         }
     }
 
@@ -1870,7 +1789,7 @@ class Parse
         }
         $name = rtrim($ctx->name_parsed);
         if ($ctx->name_has_quoted && !$ctx->name_quoted) {
-            $ctx->name_quoted = !preg_match('#^(?![/| \t])[A-Za-z0-9!\#$%&\'*+\-/=?^_`{|}~ \t]*$#D', $name);
+            $ctx->name_quoted = !preg_match('/^(?![\/| \t])[' . ParseContext::ATEXT_CLASS . ' \t]*$/D', $name);
             foreach (array_keys($ctx->bannedChars) as $char) {
                 $ctx->name_quoted = $ctx->name_quoted || strpos($name, (string) $char) !== false;
             }
@@ -1949,7 +1868,7 @@ class Parse
             $ctx->fail('Incomplete address', Err::IncompleteAddress());
             $this->log('error', "Email\\Parse->addAddress - corruption during parsing - leftovers:\n\$i: {$i}\n\$ctx->address_temp : {$ctx->address_temp}\n\$ctx->quote_temp: {$ctx->quote_temp}\n");
         } elseif ($ctx->ip !== '' && $ctx->domain !== '') {
-            // Error - this should never occur
+            // Unreachable: openDomainLiteral() rejects a literal after a domain.
             $ctx->fail('Confusion during parsing', Err::ParserConfusion());
             $this->log('error', "Email\\Parse->addAddress - both an IP address '{$ctx->ip}' and a domain '{$ctx->domain}' found for the email address '{$ctx->original_address}'\n");
         } elseif ($ctx->ip !== '') {
@@ -2118,13 +2037,12 @@ class Parse
             'invalid_reason_code' => $ctx->invalid_reason_code,
             'comments' => $ctx->comments,
             'obs_route' => $ctx->obs_route !== '' ? $ctx->obs_route : null,
-            'domain_is_suspicious' => $this->isDomainConfusable($ctx->domain),
+            'domain_is_suspicious' => $this->isDomainConfusable($ctx->options, $ctx->domain),
         ];
     }
 
     /**
-     * Returns true if the character is a non-ASCII byte (multi-byte UTF-8 code point).
-     * The first byte of any multi-byte UTF-8 sequence is always >= 0x80.
+     * Whether the character is not ASCII: the first byte of a multi-byte UTF-8 sequence is above 0x7F.
      * @param string $char
      */
     protected function isUtf8Char($char): bool
@@ -2133,17 +2051,12 @@ class Parse
     }
 
     /**
-     * Whether a domain looks like a mixed-script / confusable (homograph) spoof —
-     * e.g. `аpple.com` with a Cyrillic `а`. Uses the intl Spoofchecker's default
-     * checks on the Unicode (U-label) domain. Off unless
-     * ParseOptions::$detectConfusableDomain is set; a legitimate single-script
-     * international domain (e.g. `почта.рф`) is not flagged. Security-policy
-     * signal, not an RFC validity check.
-     * @param string $domain
+     * Whether the domain mixes scripts to look like another one (`аpple.com` with a
+     * Cyrillic `а`). See ParseOptions::$detectConfusableDomain.
      */
-    private function isDomainConfusable($domain): bool
+    private function isDomainConfusable(ParseOptions $opts, string $domain): bool
     {
-        if ($domain === '' || !$this->options->detectConfusableDomain || !class_exists('Spoofchecker')) {
+        if ($domain === '' || !$opts->detectConfusableDomain || !class_exists('Spoofchecker')) {
             return false;
         }
 
@@ -2155,26 +2068,19 @@ class Parse
     }
 
     /**
-     * Unified local-part validation based on ParseOptions rule properties.
-     *
-     * @deprecated 3.9.0 Not a supported extension point going forward — customize
-     *             validation through ParseOptions, not by overriding this. Kept
-     *             with its original array signature for backward compatibility;
-     *             private in 4.0, where overrides are no longer called (an
-     *             override raises a runtime notice since 3.10). Receives the accumulator keys it reads:
-     *             `local_part_parsed` (string) and `local_part_quoted` (bool).
+     * @deprecated 3.9 Configure validation through ParseOptions instead of overriding
+     *             this. Private in 4.0, where overrides are no longer called.
      *
      * @param array{local_part_parsed: string, local_part_quoted: bool} $emailAddress
      * @return array{valid: bool, reason: ?string, code: ?ParseErrorCode, normalized: ?string}
      */
     protected function validateLocalPart($emailAddress): array
     {
-        $opts = $this->options;
+        $opts = $this->runningOptions ?? $this->options;
         $localPart = $emailAddress['local_part_parsed'];
         $quoted = $emailAddress['local_part_quoted'];
 
-        // RFC 6531 §3.3 / RFC 6532 §3.2: gate UTF-8 presence before other checks
-        // (allowUtf8LocalPart is false in rfc5321() and rfc5322() presets)
+        // RFC 6531 §3.3 / RFC 6532 §3.2
         $hasUtf8 = (bool) preg_match('/[^\x00-\x7F]/', $localPart);
         if ($hasUtf8 && !$opts->allowUtf8LocalPart) {
             return $this->localPartError('UTF-8 characters not allowed in local part', Err::Utf8NotAllowedInLocalPart());
@@ -2300,7 +2206,7 @@ class Parse
      */
     private function localPartPattern(ParseOptions $opts): string
     {
-        $atext = 'A-Za-z0-9!#$%&\'*+\-\/=?^_`{|}~' . ($opts->allowUtf8LocalPart ? '\x{80}-\x{10FFFF}' : '');
+        $atext = ParseContext::ATEXT_CLASS . ($opts->allowUtf8LocalPart ? '\x{80}-\x{10FFFF}' : '');
         $flags = $opts->allowUtf8LocalPart ? 'uD' : 'D';
         if ($opts->allowObsLocalPart) {
             return "/^[{$atext}.]+$/{$flags}"; // dots anywhere
@@ -2312,11 +2218,10 @@ class Parse
     }
 
     /**
-     * Normalize a UTF-8 string using NFC normalization form.
-     * RFC 6532 §3.1 recommends NFC normalization for internationalized email addresses.
+     * NFC (RFC 6532 §3.1).
      *
-     * @param string $str The string to normalize
-     * @return string|false The normalized string, or false on failure
+     * @param string $str
+     * @return string|false false if $str cannot be normalized
      */
     protected function normalizeUtf8($str)
     {
@@ -2331,20 +2236,14 @@ class Parse
         }
 
         if (!function_exists('normalizer_normalize')) {
-            // Intl extension not available, return as-is
-            return $str;
+            return $str; // no intl extension
         }
 
-        $normalized = \Normalizer::normalize($str, \Normalizer::NFC);
-
-        return $normalized === false ? false : $normalized;
+        return \Normalizer::normalize($str, \Normalizer::NFC);
     }
 
     /**
-     * Convert domain to ASCII (punycode/A-label) form via IDNA UTS#46 (RFC 5891/5892).
-     *
-     * Returns the domain unchanged if it is already pure ASCII. Returns null if
-     * conversion fails (caller should reject the address).
+     * The A-label form of the domain (RFC 5891, UTS #46), or null if it has none.
      * @param string $domain
      */
     protected function normalizeDomainAscii($domain): ?string
@@ -2353,17 +2252,11 @@ class Parse
             return $domain;
         }
 
-        // When `strictIdna` is enabled, apply full IDNA2008 conformance:
-        //   - USE_STD3_RULES: reject labels containing characters outside LDH (RFC 5891 §4.4).
-        //   - CHECK_BIDI: enforce the Bidi rule for labels with RTL characters (RFC 5893).
-        //   - CHECK_CONTEXTJ: enforce CONTEXTJ rules for U+200C / U+200D (RFC 5892 Appendix A).
-        //   - NONTRANSITIONAL_TO_ASCII: treat IDNA2008 deviations (ß, ς, etc.) literally
-        //     instead of the IDNA2003 mapping — required for full RFC 5891 compliance.
-        // Without strictIdna the checks stay permissive, but processing is still
-        // nontransitional: IDNA_DEFAULT is transitional in the polyfill and in older
-        // ICU, so the same domain would otherwise encode differently by environment
-        // (UTS #46 deprecated transitional processing in 15.1).
-        $flags = $this->options->strictIdna
+        // LDH characters only (RFC 5891 §4.4), the Bidi rule (RFC 5893) and CONTEXTJ
+        // (RFC 5892 Appendix A). Always nontransitional (ß stays ß): IDNA_DEFAULT
+        // depends on the ICU version and the polyfill.
+        $strict = ($this->runningOptions ?? $this->options)->strictIdna;
+        $flags = $strict
             ? IDNA_USE_STD3_RULES | IDNA_CHECK_BIDI | IDNA_CHECK_CONTEXTJ | IDNA_NONTRANSITIONAL_TO_ASCII
             : IDNA_NONTRANSITIONAL_TO_ASCII;
 
@@ -2374,9 +2267,8 @@ class Parse
             return null;
         }
 
-        // Under strictIdna, idn_to_ascii() may still return a string while reporting
-        // errors in $idnaInfo['errors']. Treat any reported error as a conversion failure.
-        if ($this->options->strictIdna && ($idnaInfo['errors'] ?? 0) !== 0) {
+        // idn_to_ascii() can return a string and still report errors.
+        if ($strict && ($idnaInfo['errors'] ?? 0) !== 0) {
             return null;
         }
 
@@ -2384,17 +2276,9 @@ class Parse
     }
 
     /**
-     * Validates the ASCII (punycode) form of a domain name.
+     * RFC 5321 §4.1.2 Domain, RFC 1035 §2.3.4. A label may start with a digit (RFC 1123 §2.1).
      *
-     * Enforces RFC 5321 §4.1.2 + RFC 1035 §2.3.4 domain label rules:
-     *   - Max 255 octets total (RFC 5321 §4.5.3.1.2)
-     *   - Each label at most maxDomainLabelLength octets (RFC 1035 §2.3.4: 63)
-     *   - Labels contain only [A-Za-z0-9-] (letters, digits, hyphen)
-     *   - Labels may not start or end with a hyphen (RFC 1035 §2.3.4)
-     *   - RFC 1123 §2.1 relaxed the original restriction that allowed labels starting
-     *     with a letter only, permitting labels that start with a digit.
-     *
-     * @param string $domain The ASCII domain name to validate (after punycode conversion)
+     * @param string $domain in A-label form
      *
      * @deprecated 3.10 Not an extension point: private in 4.0, where overrides are
      *             no longer called. Configure validation through ParseOptions.
@@ -2406,25 +2290,20 @@ class Parse
         // RFC 5321 §4.5.3.1.2: total domain length limit is in octets
         if (strlen($domain) > 255) {
             return ['valid' => false, 'reason' => 'Domain name too long', 'code' => Err::DomainTooLong()];
-        } else {
-            // $domain is always ASCII here (post-punycode, via normalizeDomainAscii),
-            // so a plain explode on the label separator is sufficient. This avoids
-            // mb_regex_encoding(), deprecated since PHP 8.6 (the underlying oniguruma
-            // library is no longer maintained). See GitHub issue #57.
-            // Labels are guaranteed non-empty: the state machine rejects consecutive
-            // and edge dots (ConsecutiveDots) before the domain validator runs.
-            $parts = explode('.', $domain);
-            $maxLabelLen = $this->options->getLengthLimits()->maxDomainLabelLength;
-            foreach ($parts as $part) {
-                if (strlen($part) > $maxLabelLen) {
-                    return ['valid' => false, 'reason' => "Domain name part '{$part}' must be less than {$maxLabelLen} octets", 'code' => Err::DomainLabelTooLong()];
-                }
-                if (!preg_match('/^[a-zA-Z0-9\-]+$/D', $part)) {
-                    return ['valid' => false, 'reason' => "Domain name '{$domain}' can only contain letters a through z, numbers 0 through 9 and hyphen.  The part '{$part}' contains characters outside of that range.", 'code' => Err::DomainContainsInvalidChars()];
-                }
-                if ('-' == substr($part, 0, 1) || '-' == substr($part, -1)) {
-                    return ['valid' => false, 'reason' => "Parts of the domain name '{$domain}' can not start or end with '-'.  This part does: {$part}", 'code' => Err::DomainLabelStartsOrEndsWithHyphen()];
-                }
+        }
+
+        // No label is empty: consecutive and edge dots were rejected.
+        $parts = explode('.', $domain);
+        $maxLabelLen = ($this->runningOptions ?? $this->options)->getLengthLimits()->maxDomainLabelLength;
+        foreach ($parts as $part) {
+            if (strlen($part) > $maxLabelLen) {
+                return ['valid' => false, 'reason' => "Domain name part '{$part}' must not be longer than {$maxLabelLen} octets", 'code' => Err::DomainLabelTooLong()];
+            }
+            if (!preg_match('/^[a-zA-Z0-9\-]+$/D', $part)) {
+                return ['valid' => false, 'reason' => "Domain name '{$domain}' can only contain letters a through z, numbers 0 through 9 and hyphen.  The part '{$part}' contains characters outside of that range.", 'code' => Err::DomainContainsInvalidChars()];
+            }
+            if ('-' == substr($part, 0, 1) || '-' == substr($part, -1)) {
+                return ['valid' => false, 'reason' => "Parts of the domain name '{$domain}' can not start or end with '-'.  This part does: {$part}", 'code' => Err::DomainLabelStartsOrEndsWithHyphen()];
             }
         }
 

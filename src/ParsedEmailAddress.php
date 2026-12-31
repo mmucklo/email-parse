@@ -6,8 +6,7 @@ namespace Email;
  * Immutable value object representing a single parsed email address.
  *
  * Produced by {@see Parse::parseSingle()} and {@see Parse::parseMultiple()}.
- * Every field is also present in the legacy array output of {@see Parse::parse()};
- * callers preferring typed access with IDE autocomplete should use the new methods.
+ * toArray() returns the array shape of {@see Parse::parse()}.
  */
 final class ParsedEmailAddress
 {
@@ -331,10 +330,9 @@ final class ParsedEmailAddress
             return false;
         }
 
-        return (bool) preg_match(
-            "/^(?![\\/|])[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~\\x80-\\xFF]+(?:\\.[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~\\x80-\\xFF]+)*\$/D",
-            $s
-        );
+        $atext = ParseContext::ATEXT_CLASS . '\x80-\xFF';
+
+        return (bool) preg_match("/^(?![\\/|])[{$atext}]+(?:\\.[{$atext}]+)*\$/D", $s);
     }
     /**
      * True when the string is a sequence of RFC 5322 §3.2.5 phrase atoms —
@@ -343,9 +341,8 @@ final class ParsedEmailAddress
      */
     private static function isPhraseAtoms(string $s): bool
     {
-        return (bool) preg_match(
-            "/^(?![\\/|])[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~]+(?:[ \\t]+[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~]+)*\$/D",
-            $s
-        );
+        $atext = ParseContext::ATEXT_CLASS;
+
+        return (bool) preg_match("/^(?![\\/|])[{$atext}]+(?:[ \\t]+[{$atext}]+)*\$/D", $s);
     }
 }

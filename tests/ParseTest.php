@@ -5,6 +5,7 @@ namespace Email\Tests;
 require_once __DIR__.'/../vendor/autoload.php';
 require_once __DIR__.'/../src/Parse.php';
 
+use Email\LengthLimits;
 use Email\Parse;
 use Email\ParseErrorCode;
 use Email\ParseOptions;
@@ -2719,6 +2720,26 @@ class ParseTest extends \PHPUnit\Framework\TestCase
             return $l;
         });
         $this->assertTrue((new Parse(null, $options))->parseMultiple('abcd@b.com, efgh@d.com')->success);
+
+        // Nor does setOptions(): the rest of the list keeps the rules it started with.
+        $input = "a@b.com, c@\u{0430}pple.com, \"\"@d.com, e@a\u{200D}b.com, f@bbbb.com";
+        $results = [];
+        foreach ([false, true] as $swap) {
+            $parser = null;
+            $o = ParseOptions::rfc6531()->withDetectConfusableDomain(true)->withLengthLimits(new LengthLimits(64, 254, 12))
+                ->withLocalPartNormalizer(static function (string $l) use (&$parser, $swap): string {
+                    if ($swap) {
+                        /** @var Parse $parser */
+                        $parser->setOptions(new ParseOptions([], [','], true, new LengthLimits(64, 254, 3)));
+                    }
+
+                    return $l;
+                });
+            $parser = new Parse(null, $o);
+            $results[] = $parser->parseMultiple($input)->toArray();
+            $this->assertSame($swap, $parser->parseSingle('""@d.com')->invalidReasonCode === null);
+        }
+        $this->assertSame($results[0], $results[1]);
     }
 
     public function testParseInsideCallbackRaisesItsOwnDeprecation(): void
