@@ -222,8 +222,7 @@ enum ParseErrorCode: string
      * RFC 5322 / 5321 syntax rule — the address is not valid in any interpretation.
      *
      * Warning: the address is well-formed but was rejected by a configured
-     * validation rule (UTF-8 gating, quoted-string and domain-literal gating, bare display names, FQDN requirement, IP range check, length
-     * limits, C0/C1 control policy, empty-quoted rejection, punycode conversion).
+     * validation rule, such as UTF-8, FQDN, IP range or length.
      * Callers may choose to accept Warning-level failures depending on context.
      */
     public function severity(): ValidationSeverity
