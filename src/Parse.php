@@ -582,15 +582,42 @@ class Parse implements LoggerAwareInterface
         return false;
     }
 
-    /** Leave a bad address, remembering the quoted-string or comment the error sits in. */
+    /** Leave a bad address, remembering the quoted-string, comment or literal the error sits in. */
     private function enterSkipAhead(ParseContext $ctx, string $curChar, int $i): void
     {
-        $inRoute = ParserState::OBS_ROUTE === $ctx->state;
-        $ctx->skipQuote = ParserState::QUOTE === $ctx->state || (ParserState::ADDRESS === $ctx->state && '"' === $curChar)
-            || ($inRoute && '"' === $curChar && 0 === $ctx->commentNestLevel && !$ctx->routeInLiteral);
-        $ctx->skipCommentLevel = ParserState::COMMENT === $ctx->state || $inRoute ? $ctx->commentNestLevel : 0;
-        $ctx->skipLiteral = (ParserState::SQUARE_BRACKET === $ctx->state || ($inRoute && $ctx->routeInLiteral)
-            || (ParserState::ADDRESS === $ctx->state && '[' === $curChar)) && $this->literalCloses($ctx, $i + 1);
+        $inQuote = false;
+        $inLiteral = false;
+        $commentLevel = 0;
+        switch ($ctx->state) {
+            case ParserState::QUOTE:
+                $inQuote = true;
+
+                break;
+            case ParserState::COMMENT:
+                $commentLevel = $ctx->commentNestLevel;
+
+                break;
+            case ParserState::SQUARE_BRACKET:
+                $inLiteral = true;
+
+                break;
+            case ParserState::ADDRESS:
+                // $curChar is the error, and may itself open one.
+                $inQuote = '"' === $curChar;
+                $inLiteral = '[' === $curChar;
+
+                break;
+            case ParserState::OBS_ROUTE:
+                $commentLevel = $ctx->commentNestLevel;
+                $inLiteral = $ctx->routeInLiteral;
+                $inQuote = '"' === $curChar && 0 === $commentLevel && !$inLiteral;
+
+                break;
+        }
+
+        $ctx->skipQuote = $inQuote;
+        $ctx->skipCommentLevel = $commentLevel;
+        $ctx->skipLiteral = $inLiteral && $this->literalCloses($ctx, $i + 1);
         $ctx->skipEscaped = false;
         $ctx->state = ParserState::SKIP_AHEAD;
     }
