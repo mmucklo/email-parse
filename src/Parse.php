@@ -488,9 +488,7 @@ class Parse
 
                 break;
             case self::STATE_OBS_ROUTE:
-                $this->handleStateObsRoute($ctx, $curChar, $i);
-
-                break;
+                return $this->handleStateObsRoute($ctx, $curChar, $i);
             case self::STATE_QUOTE:
                 return $this->handleStateQuote($ctx, $curChar, $i);
             case self::STATE_COMMENT:
@@ -1455,7 +1453,24 @@ class Parse
      * prefix inside angle-addr. On `:` resume addr-spec parsing; an unterminated
      * route (`>` or end of input before `:`) is invalid.
      */
-    private function handleStateObsRoute(ParseContext $ctx, string $curChar, int $i): void
+    private function handleStateObsRoute(ParseContext $ctx, string $curChar, int $i): int
+    {
+        if (isset(self::ATEXT[$curChar]) && !$ctx->comment_escaped) {
+            $atom = $this->readRouteAtom($ctx, $i);
+            if ($atom !== '') {
+                $ctx->original_address .= $atom;
+                $ctx->obs_route .= $atom;
+
+                return $i + strlen($atom) - 1;
+            }
+        }
+        $this->handleRouteSpecial($ctx, $curChar, $i);
+
+        return $i;
+    }
+
+    /** The rest of a route: separators, comments, literals and its end. */
+    private function handleRouteSpecial(ParseContext $ctx, string $curChar, int $i): void
     {
         // ':' and '>' inside a comment or literal are content.
         $inner = $ctx->commentNestLevel > 0 || $ctx->route_in_literal;
@@ -1502,6 +1517,18 @@ class Parse
             default:
                 $ctx->obs_route .= $curChar;
         }
+    }
+
+    /** The atext (RFC 5322 §3.2.3) at $i, up to a separator: it means the same anywhere in a route. */
+    private function readRouteAtom(ParseContext $ctx, int $i): string
+    {
+        $atom = '';
+        while (isset(self::ATEXT[$c = $ctx->chars[$i] ?? '']) && !isset($ctx->separators[$c]) && !isset($ctx->allowedWhitespace[$c])) {
+            $atom .= $c;
+            ++$i;
+        }
+
+        return $atom;
     }
 
     /** Follows comments, with their quoted-pairs, and domain literals through a source route. */
