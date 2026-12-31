@@ -1,7 +1,8 @@
 <?php
 
 /**
- * Runs PHPMD over src/ and fails when a score is worse than the one recorded in
+ * Runs PHPMD and the cognitive complexity check (cognitive.xml) over src/ and
+ * fails when a score is worse than the one recorded in
  * tools/quality.json. A PHPMD baseline would not do: it ignores a listed method
  * from then on, however complex it gets.
  *
@@ -42,7 +43,35 @@ function measure(): array
                 : ($scores[$key] ?? 0) + 1;
         }
     }
+    $scores += cognitive($root);
     ksort($scores);
+
+    return $scores;
+}
+
+/** @return array<string, int> */
+function cognitive(string $root): array
+{
+    $command = [PHP_BINARY, $root.'/bin/phpcs', '--standard='.__DIR__.'/cognitive.xml', '--report=json', '--no-cache', '-q', $root.'/src'];
+    $process = proc_open($command, [1 => ['pipe', 'w']], $pipes, $root);
+    if (!is_resource($process)) {
+        fail('Could not start PHP_CodeSniffer.');
+    }
+    $report = json_decode((string) stream_get_contents($pipes[1]), true);
+    proc_close($process);
+    if (!is_array($report) || !isset($report['files']) || [] === $report['files']) {
+        fail('PHP_CodeSniffer did not finish.');
+    }
+
+    $scores = [];
+    foreach ($report['files'] as $file => $result) {
+        foreach ($result['messages'] as $message) {
+            if (!preg_match('/^Cognitive complexity for "(\w+)" is (\d+)/', $message['message'], $match)) {
+                fail("PHP_CodeSniffer: $file: ".$message['message']);
+            }
+            $scores[basename($file, '.php').'::'.$match[1].' CognitiveComplexity'] = (int) $match[2];
+        }
+    }
 
     return $scores;
 }
@@ -97,12 +126,13 @@ function table(string $clover, array $scores): void
     }
     uasort($rows, static fn (array $a, array $b): int => [$b['conditions'], $b['crap']] <=> [$a['conditions'], $a['crap']]);
 
-    echo "| Method | Conditions | Paths | Code lines | Covered | CRAP |\n|---|---:|---:|---:|---:|---:|\n";
+    echo "| Method | Cognitive | Conditions | Paths | Code lines | Covered | CRAP |\n|---|---:|---:|---:|---:|---:|---:|\n";
     foreach (array_slice($rows, 0, 20, true) as $method => $row) {
         $paths = $scores["$method NPathComplexity"] ?? null;
         printf(
-            "| `%s` | %d | %s | %d | %d%% | %d |\n",
+            "| `%s` | %s | %d | %s | %d | %d%% | %d |\n",
             $method,
+            $scores["$method CognitiveComplexity"] ?? 'up to 15',
             $row['conditions'],
             null === $paths ? 'up to 200' : number_format($paths),
             $row['lines'],
