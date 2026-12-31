@@ -57,7 +57,8 @@ stateDiagram-v2
 
 `handleStateAddress` has a handler for each kind of character:
 `handleAddressAtext`, `handleAddressWhitespace`, `handleAddressDot`,
-`handleAddressSeparator` and `handleAddressSpecial`.
+`handleAddressSeparator`, `handleAddressAt`, `handleAddressSpecial` (the other
+ASCII specials) and `handleAddressNonAtext` (UTF-8 and everything else).
 
 `SKIP_AHEAD` ends at the next separator outside quoted strings, comments and
 domain literals, so that text inside them is never returned as an address.
@@ -75,7 +76,8 @@ the parser that called it. It holds two kinds of field:
 
 - **Input and configuration**, set once: `chars`, `separators`, `options`, …
 - **The current address**, cleared by `resetAddress()`: what was read so far, and
-  flags for what a later character decides.
+  flags for what a later character decides. A new field of this kind must be
+  cleared there too, or it leaks into the next address of a list.
 
 The snake_case names are those of the output array; 4.0 uses camelCase.
 

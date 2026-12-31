@@ -58,6 +58,8 @@ $parsed->toArray();      // legacy array shape, for mixed-API code
 $parsed->toJson();       // JSON string
 ```
 
+Input is read as UTF-8. For another encoding, pass its name as the second argument: `parseSingle($email, 'ISO-8859-1')`.
+
 ### Advanced Usage with ParseOptions
 
 You can configure separator behavior and other parsing options using `ParseOptions`:
