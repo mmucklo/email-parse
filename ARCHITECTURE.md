@@ -61,13 +61,24 @@ stateDiagram-v2
 ASCII specials) and `handleAddressNonAtext` (UTF-8 and everything else).
 
 `SKIP_AHEAD` ends at the next separator outside quoted strings, comments and
-domain literals, so that text inside them is never returned as an address.
+domain literals, so that text inside them is never returned as an address. In a list, a
+`"` that nothing closes is an ordinary character, and so is one that ends a word when the
+next `"` starts one (`a@b.co", c@d.co, "E, F" <g@h.co>`). An unclosed comment takes the
+rest of the list.
+
+`isFold()` recognizes a fold (CRLF before a space or tab), in lists and in single addresses.
+Any other CR or LF inside a quoted string or comment is an error, whatever the options.
 
 ## Validation
 
 `addAddress()` checks, in this order, the domain, the structure, the local part,
 the FQDN rule and the lengths. The first error is the one reported.
 `localPartNormalizer` runs after the local part is accepted.
+
+`isAllowed()` handles the rules that 4.0 enforces and 3.10 does not yet. While
+`ParseOptions::isDeferred()` is true for a rule, an address that breaks it is accepted and
+the rule is noted in `deferred_rules`. If the address turns out valid, `parse()` raises one
+notice per rule when it ends.
 
 ## ParseContext
 

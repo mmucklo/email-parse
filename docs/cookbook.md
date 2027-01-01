@@ -149,7 +149,7 @@ Pass a `localPartNormalizer` closure — `fn(string $localPart, string $domain):
 ```php
 $gmail = static function (string $local, string $domain): string {
     if (in_array(strtolower($domain), ['gmail.com', 'googlemail.com'], true)) {
-        $local = strtok($local, '+');       // drop +tag
+        $local = explode('+', $local, 2)[0]; // drop +tag
         $local = strtolower(str_replace('.', '', $local)); // Gmail ignores dots and case
     }
     return $local;
