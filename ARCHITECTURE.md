@@ -61,7 +61,13 @@ stateDiagram-v2
 ASCII specials) and `handleAddressNonAtext` (UTF-8 and everything else).
 
 `SKIP_AHEAD` ends at the next separator outside quoted strings, comments and
-domain literals, so that text inside them is never returned as an address.
+domain literals, so that text inside them is never returned as an address. In a list, a
+`"` that nothing closes is an ordinary character, and so is one that ends a word when the
+next `"` starts one (`a@b.co", c@d.co, "E, F" <g@h.co>`). An unclosed comment takes the
+rest of the list.
+
+`isFold()` recognizes a fold (CRLF before a space or tab), in lists and in single addresses.
+Any other CR or LF inside a quoted string or comment is an error, whatever the options.
 
 ## Validation
 

@@ -73,6 +73,7 @@ $parser = new Parse(null, $opts);
 | `allowObsRoute`               |    ·    |    ·    |    ✓    |    ✓    |   ·    |
 | `rejectTrailingDot`           |    ✓    |    ✓    |    ✓    |    ·    |   ·    |
 | `allowNameWithoutAngleAddr`   |    ·    |    ·    |    ·    |    ✓    |   ✓    |
+| `allowTextAfterAddress`       |    ·    |    ·    |    ·    |    ·    |   ·    |
 
 ---
 
@@ -97,8 +98,9 @@ This library focuses on **email address parsing** (addr-spec: `local-part@domain
 - Domain names are case-insensitive per DNS standards
 
 ### Control Characters
-- C0 control characters (U+0000-U+001F) prohibited per RFC 5321
-- C1 control characters (U+0080-U+009F) also prohibited in UTF-8 addresses (RFC 6530 §10.1)
+- C0 control characters (U+0000-U+001F) prohibited per RFC 5321 §4.1.2
+- C1 control characters (U+0080-U+009F) prohibited in UTF-8 addresses "by an obvious extension" (RFC 6530 §10.1)
+- A CR or LF is rejected under every preset, in quoted strings and comments too, since it could start a new header line. The exception is a fold, CRLF before a space or tab, which is removed (RFC 5322 §2.2.3)
 - Backspace (U+0008) explicitly prohibited in mailbox local-parts (RFC 6530 §10.1)
 
 ### Quoted-String vs Dot-Atom
@@ -134,14 +136,15 @@ dot-atom-text = 1*atext *("." 1*atext)
 ; Valid:   user.name       (dot between atext groups)
 ; Invalid: .user  user.  user..name  (dot at boundary or consecutive)
 
-; RFC 5322 §4.4 — obs-local-part: obsolete form allows flexible dots
+; RFC 5322 §4.4 — obs-local-part: words joined by dots, with CFWS between them
 obs-local-part = word *("." word)
 word           = atom / quoted-string
 atom           = [CFWS] 1*atext [CFWS]
-; In practice, major providers accept consecutive dots (Gmail rewrites them)
+; Valid:   "a".b  a . b   (quoted words, whitespace around a dot)
+; Invalid: .user  user.  user..name  (a word is never empty)
 ```
 
-The strict `dot-atom` rule says each segment between dots must have at least one character. The obsolete `obs-local-part` rule is more permissive. RFC 5322 says parsers MUST accept `obs-local-part` but generators MUST NOT produce it.
+The strict `dot-atom` rule says each segment between dots must have at least one character. The obsolete `obs-local-part` also allows quoted words and CFWS between the dots, but no empty word, so no RFC allows leading, trailing or consecutive dots. `allowObsLocalPart` accepts them anyway, because such addresses exist. RFC 5322 §4 says parsers MUST accept the obsolete forms and generators MUST NOT produce them.
 
 ### 2. RFC 5321 Mailbox vs RFC 5322 addr-spec
 
@@ -170,8 +173,9 @@ The `rfc5321()` and `rfc6531()` presets follow RFC 5321 Mailbox syntax. The `rfc
 ### 3. qtext vs qtextSMTP (spaces in quoted strings)
 
 ```
-; RFC 5322 §3.2.4 — qtext does NOT include space
-qtext        = %d33 / %d35-91 / %d93-126
+; RFC 5322 §3.2.4 — qtext does NOT include space; quoted-string allows it as FWS
+qtext         = %d33 / %d35-91 / %d93-126 / obs-qtext
+quoted-string = [CFWS] DQUOTE *([FWS] qcontent) [FWS] DQUOTE [CFWS]
 
 ; RFC 5321 §4.1.2 — qtextSMTP DOES include space
 qtextSMTP    = %d32-33 / %d35-91 / %d93-126
@@ -181,20 +185,21 @@ quoted-pair     = "\" (VCHAR / WSP)       ; RFC 5322
 quoted-pairSMTP = "\" %d32-126            ; RFC 5321
 ```
 
-`"hello world"@example.com` is valid per RFC 5321 (space allowed in `qtextSMTP`) but technically requires escaping per strict RFC 5322. In practice, all servers accept unescaped spaces in quoted strings.
+`"hello world"@example.com` is valid in both: RFC 5321 has the space in `qtextSMTP`, and RFC 5322 has it as FWS between the characters.
 
 ### 4. C0 vs C1 control characters
 
 ```
 ; C0 controls: U+0000-U+001F (ASCII control chars: NUL, TAB, LF, CR, etc.)
-; Excluded from atext, qtext, and qtextSMTP in all RFCs.
+; Excluded from atext and qtextSMTP. RFC 5322 §4.1 obs-qtext and obs-ctext allow them,
+; except NUL, CR and LF, for reading old messages.
 
 ; C1 controls: U+0080-U+009F (Latin-1 supplement control chars)
 ; Valid UTF-8 sequences but NOT meaningful characters.
-; RFC 6530 §10.1 explicitly prohibits them in internationalized email.
+; RFC 6530 §10.1 calls them prohibited "by an obvious extension" of RFC 5321.
 ```
 
-C0 controls are never valid in email addresses. C1 controls are leftovers from Latin-1 encoding — valid UTF-8 but prohibited by RFC 6530. The `rejectC1Controls` rule handles this (enabled in `rfc6531()`, disabled in others).
+`rejectC0Controls` rejects C0 controls; `rfc2822()` and the legacy defaults accept them in quoted strings and comments, except CR and LF. C1 controls are leftovers from Latin-1 encoding: valid UTF-8, but prohibited by RFC 6530. The `rejectC1Controls` rule handles this (enabled in `rfc6531()`, disabled in others).
 
 ### 5. IDNA: U-labels vs A-labels
 

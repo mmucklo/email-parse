@@ -105,7 +105,7 @@ literal. `grammar.py` holds RFC 5322 §3.4 `mailbox` twice: `must` without the
 obsolete forms, `may` with §4.4 obs-local-part and obs-domain. Two properties:
 
 - `sound`: whatever is accepted is in `may`. Text after whitespace that follows
-  the address is ignored, as `parseSingle()` does.
+  the address is ignored, as `parseSingle()` does with `allowTextAfterAddress`.
 - `complete`: everything in `must` is accepted.
 
 Both hold for inputs of any length: the model has finitely many states, and

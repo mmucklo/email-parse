@@ -6,12 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-Everything in 3.10.0 below is included: 4.0 parses exactly as 3.10 does.
+Everything in 3.10.0 below is included. 4.0 parses as 3.10 does, except that it rejects the addresses for which 3.10 raises a notice.
 
 ### Added
 - **Rector migration config** (`rector/upgrade-4.0.php`) that auto-fixes the mechanical 3.x → 4.0 call-site changes: `Parse::getInstance()` → `new Parse()`, `ParseOptions` pass-through getters → readonly-property reads, and the removed mutating setters → their `withX()` builders where the receiver is provably locally owned. Aliased receivers (parameters, `getOptions()` results, instances already passed to a parser) are left in place and annotated with a `TODO email-parse 4.0:` comment instead of being rewritten into a silently-diverging local reassignment. Opt-in (you run it and review the diff); see [UPGRADE.md](UPGRADE.md).
 
 ### Changed
+- **BREAKING: the addresses that 3.10 accepts with a notice are rejected.** An option accepts each of them again:
+  - an international domain (`user@münchen.de`) under `rfc5321()`, `rfc5322()` and `rfc2822()`: `withAllowUtf8Domain(true)`;
+  - a dot after the domain (`user@example.com.`) under `rfc5321()`, `rfc5322()` and `rfc6531()`: `withRejectTrailingDot(false)`;
+  - a name without angle brackets (`John j@example.com`) under the same three: `withAllowNameWithoutAngleAddr(true)`;
+  - a quoted word joined to another (`"a".b@example.com`) under `rfc5321()` and `rfc6531()`, or with `validateQuotedContent` on: `withAllowObsLocalPart(true)`;
+  - text after the address in `parseSingle()` (`a@example.com text`, `TextAfterAddress`), with any options: `withAllowTextAfterAddress(true)`.
 - **`ParseOptions` state fields are now `public readonly`** — `bannedChars`, `separators`, `useWhitespaceAsSeparator`, `lengthLimits`, and `allowedWhitespace` are readable directly as properties (the pass-through `getX()` accessors still work but are deprecated, see below). Every `ParseOptions` property is now readonly; configure via the constructor or the `withX()` builders.
 - **BREAKING: `Parse` now implements `Psr\Log\LoggerAwareInterface`, and `Parse::setLogger()` returns `void`** (was fluent, returned `Parse`). Standard PSR-3 logger injection; frameworks can auto-inject. If you chained on `setLogger()` (`$parser->setLogger($l)->…`), split it into two statements.
 
@@ -27,19 +33,18 @@ Everything in 3.10.0 below is included: 4.0 parses exactly as 3.10 does.
 
 ## [3.10.0]
 
-Bug fixes, and runtime notices for everything 4.0 removes or changes. **Some malformed input that was accepted is now rejected:** see Changed, and [UPGRADE.md](UPGRADE.md) for how to keep the old behavior where that is possible.
+Bug fixes, and runtime notices for everything 4.0 removes or changes. **Some malformed input that was accepted is now rejected:** see Changed. Addresses such as `user@münchen.de` under `rfc5322()` are still accepted, with a notice, and 4.0 rejects them: see Deprecated. [UPGRADE.md](UPGRADE.md#addresses-that-40-rejects) lists the option for each.
 
 ### Added
 - `ParseOptions::$allowNameWithoutAngleAddr` (default `true`) and `withAllowNameWithoutAngleAddr()`.
 - `ParseOptions::$separatorEndsDomainLiteral` (default `false`) and `withSeparatorEndsDomainLiteral()`: whether a separator inside `[…]` ends a list entry that is already invalid.
-- `ParseErrorCode`: `NameWithoutAngleAddr`, `QuotedStringNotAllowed`, `DomainLiteralNotAllowed`, `Utf8NotAllowedInDomain`, `ObsLocalPartNotAllowed` (Warning) and `UnmatchedClosingAngle` (Critical).
+- `ParseOptions::$allowTextAfterAddress` and `withAllowTextAfterAddress()`: whether `parseSingle()` ignores text after the address.
+- `ParseErrorCode`: `NameWithoutAngleAddr`, `QuotedStringNotAllowed`, `DomainLiteralNotAllowed`, `Utf8NotAllowedInDomain`, `ObsLocalPartNotAllowed` (Warning); `UnmatchedClosingAngle` and `TextAfterAddress` (Critical).
 - For contributors: coverage-guided fuzzing (`composer fuzz`), and in `formal/` an exhaustive check of short inputs and models of the parser in Lean, Z3 and KLEE. See [formal/README.md](formal/README.md).
 
 ### Changed
-- **`rfc5321()`, `rfc5322()` and `rfc6531()` reject a trailing dot after the domain** (`user@example.com.`), which was dropped. `->withRejectTrailingDot(false)` drops it again.
-- **`rfc5321()`, `rfc5322()` and `rfc6531()` reject a name without angle brackets** (`John j@example.com`; RFC 5322 §3.4). `->withAllowNameWithoutAngleAddr(true)` accepts it.
-- **`allowUtf8Domain`, `allowDomainLiteral` and `allowQuotedString` are enforced.** They had no effect. `rfc5321()`, `rfc5322()` and `rfc2822()` therefore reject `user@münchen.de`; use `rfc6531()`, the `xn--` form, or `->withAllowUtf8Domain(true)`.
-- **`rfc5321()` and `rfc6531()` reject a quoted word joined to other words** (`"a".b@x.com`, `ObsLocalPartNotAllowed`), which was rewritten to `"a.b"@x.com` (RFC 5321 §4.1.2).
+- **A line break in a quoted string or a comment is rejected** under every preset (`InvalidCharInQuotedString`, `ControlCharInComment`), and so is one in the text after an address (`WhitespaceInAddress`). `new ParseOptions()` and `rfc2822()` accepted it, and it could inject a header line. A fold (CRLF before a space or tab) is removed instead, in `parseSingle()` too.
+- **`allowDomainLiteral` and `allowQuotedString` are enforced.** They had no effect. Both are on in every preset. `allowUtf8Domain` had no effect either: see Deprecated.
 - **`>` without `<` is rejected** (`a@example.com>`, `UnmatchedClosingAngle`), and so is `<` without `>` (`IncompleteAddress`).
 - With `allowDomainLiteral` off, a bare IP address (`user@192.0.2.1`) is rejected too.
 - `a@[8.8.8.8]<b@x.com>` reports `MultipleOpeningAngle` instead of `ParserConfusion`.
@@ -50,6 +55,12 @@ Bug fixes, and runtime notices for everything 4.0 removes or changes. **Some mal
 
 ### Deprecated
 Each of these raises an `E_USER_DEPRECATED` notice through `trigger_deprecation()` (new dependency: `symfony/deprecation-contracts`), except chaining on `setLogger()`, which cannot.
+- Rejected in 4.0, accepted until then. An explicit `withX()`, with either value, decides it now and raises no notice:
+  - an international domain (`user@münchen.de`) under `rfc5321()`, `rfc5322()` and `rfc2822()`: `withAllowUtf8Domain()`;
+  - a dot after the domain (`user@example.com.`) under `rfc5321()`, `rfc5322()` and `rfc6531()`: `withRejectTrailingDot()`;
+  - a name without angle brackets (`John j@example.com`; RFC 5322 §3.4) under the same three: `withAllowNameWithoutAngleAddr()`;
+  - a quoted word joined to another (`"a".b@example.com`; RFC 5321 §4.1.2) under `rfc5321()` and `rfc6531()`, or with `validateQuotedContent` on: `withAllowObsLocalPart()`;
+  - text after the address in `parseSingle()` (`a@example.com text`), with any options: `withAllowTextAfterAddress()`.
 - Removed or changed in 4.0: the `ParseOptions` setters (`setBannedChars`, `setSeparators`, `setUseWhitespaceAsSeparator`, `setLengthLimits`, `setMax*Length`), overriding `Parse::validateLocalPart()`, `validateDomainName()` or `parse()`, and chaining on `Parse::setLogger()`, which returns `void` there.
 - Removed in 5.0: `Parse::parse()` (use `parseSingle()`, `parseMultiple()` or `parseStream()`; `->toArray()` returns the same array), `Parse::getInstance()` and `Parse::setOptions()`.
 
@@ -68,17 +79,17 @@ Wrong addresses:
 - `john .smith@example.com` lost `john` under `rfc2822()`, also across a fold.
 - `0` as a local part, name or domain was treated as absent.
 - `[IPv6:2607:f8b0::1.2.3.4]` was refused on PHP 8.2+, `[ipv6:…]` was refused, and `[IPv6:IPv6:…]` accepted.
-- Comments and whitespace are accepted wherever RFC 5322 allows them: `a@ (c)b.co`, `<a (c)@b.co>`, `a.(c)b@c.com`.
-- `rfc6531()` accepts combining marks, emoji and punctuation in local parts, and applies NFC to quoted ones.
+- Comments and whitespace are accepted in more of the places where RFC 5322 allows them: `a@ (c)b.co`, `<a (c)@b.co>`, `a.(c)b@c.com`.
+- `rfc6531()` accepts combining marks, emoji, punctuation and the joiners some scripts need (U+200C, U+200D) in local parts, and applies NFC to quoted ones.
 
 Checks that could be bypassed:
-- A line break in a display name was accepted and could inject a header line (`X\r\nBcc: <a@b.com>`). A backslash let one into a comment.
+- A line break in a display name was accepted and could inject a header line (`X\r\nBcc: <a@b.com>`). A backslash let a control character into a comment.
 - A truncated UTF-8 sequence hid the comma or quote after it.
-- The global-range IP check missed full-width digits, a trailing dot and, before PHP 8.2, several reserved ranges.
+- The global-range IP check missed full-width digits, a trailing dot, IPv4-compatible IPv6 addresses (`[IPv6:::7f00:1]` is 127.0.0.1) and, before PHP 8.2, several reserved ranges.
 - Source routes were not checked. They must be an RFC 5322 §4.4 obs-domain-list, and `allowUtf8Domain` applies to them.
 - A leading, trailing or doubled dot next to a quoted word was accepted (`."x"@a.com`, `"a". @b.com`). `rfc2822()` still accepts them.
 - `validateDisplayNamePhrase` checked only the last word of a name.
-- 8,000 spaces took seconds to parse; time is now linear.
+- 8,000 spaces took seconds to parse. Parse time no longer grows with the square of the input for runs of spaces, comments with backslashes, or unclosed quotes, comments and source routes.
 - A `localPartNormalizer` callback could change the rules for the rest of a running parse, through `setOptions()` or a setter. It was also called for text that `parseSingle()` ignores.
 
 Output:
