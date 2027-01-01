@@ -32,12 +32,12 @@ class Parse
     /** One well-formed UTF-8 character (RFC 3629 §4), else a single byte. */
     private const UTF8_CHAR = '/[\x00-\x7F]|[\xC2-\xDF][\x80-\xBF]|\xE0[\xA0-\xBF][\x80-\xBF]|[\xE1-\xEC\xEE\xEF][\x80-\xBF]{2}|\xED[\x80-\x9F][\x80-\xBF]|\xF0[\x90-\xBF][\x80-\xBF]{2}|[\xF1-\xF3][\x80-\xBF]{3}|\xF4[\x80-\x8F][\x80-\xBF]{2}|[\x80-\xFF]/s';
 
-    /** Non-global IPv4 and IPv6 blocks, as FILTER_FLAG_GLOBAL_RANGE has them (RFC 6890). */
+    /** Non-global IPv4 and IPv6 blocks, as FILTER_FLAG_GLOBAL_RANGE has them (RFC 6890), and ::/96 (RFC 4291 §2.5.5.1). */
     private const NON_GLOBAL_RANGES = [
         '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12',
         '192.0.0.0/24', '192.0.2.0/24', '192.168.0.0/16', '198.18.0.0/15', '198.51.100.0/24',
         '203.0.113.0/24', '240.0.0.0/4',
-        '::/127', '::ffff:0:0/96', '100::/64', '2001::/23', '2001:db8::/32', '2002::/16', 'fc00::/7', 'fe80::/10',
+        '::/96', '::ffff:0:0/96', '100::/64', '2001::/23', '2001:db8::/32', '2002::/16', 'fc00::/7', 'fe80::/10',
     ];
 
     /** atext (RFC 5322 §3.2.3), as a lookup map: tested for every character. */
@@ -54,7 +54,7 @@ class Parse
     /** A byte outside ASCII. */
     private const NON_ASCII = '/[\x80-\xFF]/';
 
-    /** C1 controls (RFC 6532 §3.1). */
+    /** C1 controls (RFC 6530 §10.1). */
     private const C1_CONTROL = '/[\x{0080}-\x{009F}]/u';
 
     /** C0 controls and DEL, except HTAB (RFC 5234 CTL). */
@@ -72,6 +72,15 @@ class Parse
 
     /** What means the same anywhere in a source route: atext, and what joins its domains (RFC 5322 §4.4). */
     private const ROUTE_TEXT = self::ATEXT + ['.' => true, '@' => true, ',' => true];
+
+    /** The notice for an address that 4.0 rejects by this rule (ParseOptions::isDeferred()), once per parse. */
+    private const DEFERRED_RULES = [
+        'allowUtf8Domain' => 'Accepting an international domain (user@münchen.de) under rfc5321(), rfc5322() or rfc2822() is deprecated: 4.0 rejects it. Call withAllowUtf8Domain(true) to keep accepting it, or withAllowUtf8Domain(false) to reject it now.',
+        'rejectTrailingDot' => 'Accepting a dot after the domain (user@example.com.) under rfc5321(), rfc5322() or rfc6531() is deprecated: 4.0 rejects it. Call withRejectTrailingDot(false) to keep accepting it, or withRejectTrailingDot(true) to reject it now.',
+        'allowNameWithoutAngleAddr' => 'Accepting a name without angle brackets (John j@example.com) under rfc5321(), rfc5322() or rfc6531() is deprecated: 4.0 rejects it. Call withAllowNameWithoutAngleAddr(true) to keep accepting it, or withAllowNameWithoutAngleAddr(false) to reject it now.',
+        'allowObsLocalPart' => 'Accepting a quoted word joined to another ("a".b@example.com) with validateQuotedContent on is deprecated: 4.0 rejects it. Call withAllowObsLocalPart(true) to keep accepting it, or withAllowObsLocalPart(false) to reject it now.',
+        'allowTextAfterAddress' => 'Ignoring text after the address in parseSingle() (a@example.com text) is deprecated: 4.0 rejects it. Call withAllowTextAfterAddress(true) to keep ignoring it, or withAllowTextAfterAddress(false) to reject it now.',
+    ];
 
     /** The full set of whitespace characters, as a lookup map (RFC 5234 WSP + CR/LF). */
     private const WHITESPACE = [' ' => true, "\t" => true, "\r" => true, "\n" => true];
@@ -184,8 +193,11 @@ class Parse
     /** @param int $ipType FILTER_FLAG_IPV4 or FILTER_FLAG_IPV6 */
     private function validateIpGlobalRange(string $ip, int $ipType): bool
     {
-        // filter_var() judges an embedded IPv4 (RFC 5321 §4.1.3 IPv6v4-comp) by its spelling.
-        if (str_contains($ip, ':') && str_contains($ip, '.') && ($packed = inet_pton($ip)) !== false) {
+        if ($ipType === FILTER_FLAG_IPV6 && ($packed = inet_pton($ip)) !== false) {
+            if (strncmp($packed, str_repeat("\0", 12), 12) === 0) {
+                return false; // ::/96, the deprecated IPv4-compatible addresses (RFC 4291 §2.5.5.1), with :: and ::1
+            }
+            // filter_var() judges an embedded IPv4 (RFC 5321 §4.1.3 IPv6v4-comp) by its spelling.
             $ip = implode(':', str_split(bin2hex($packed), 4));
         }
 
@@ -322,10 +334,15 @@ class Parse
         $this->runningOptions = $ctx->options;
 
         try {
-            return $this->parseCharacters($ctx, $malformed);
+            $result = $this->parseCharacters($ctx, $malformed);
         } finally {
             $this->runningOptions = $outer;
         }
+        foreach (array_keys($ctx->broken_rules) as $rule) {
+            trigger_deprecation('mmucklo/email-parse', '3.10', self::DEFERRED_RULES[$rule]);
+        }
+
+        return $result;
     }
 
     /**
@@ -362,20 +379,27 @@ class Parse
             if (self::STATE_END_ADDRESS === $ctx->state) {
                 $invalidCount += $this->addElement($emailAddresses, $ctx, $i);
                 if (!$ctx->multiple) {
-                    // Text after the address is ignored.
+                    // Text after the address is ignored, if it was not an error.
                     return $emailAddresses[0];
                 }
                 $ctx->resetAddress(self::STATE_TRIM, self::STATE_START);
             }
 
             if ($ctx->invalid && self::STATE_SKIP_AHEAD !== $ctx->state) {
-                // Once per bad address: the message holds the whole input.
-                $this->log('debug', "Email\\Parse->parse - invalid - {$ctx->invalid_reason}\n\$ctx->original_address {$ctx->original_address}\n\$emails: {$ctx->emails}");
+                $this->logBadAddress($ctx);
                 $this->enterSkipAhead($ctx, $curChar, $i);
             }
         }
 
         return $this->finishInput($emailAddresses, $ctx, $i, $invalidCount);
+    }
+
+    /** Once per bad address, and only if anything listens (a subclass can override log()): the message holds the whole input. */
+    private function logBadAddress(ParseContext $ctx): void
+    {
+        if ($this->logger !== null || static::class !== self::class) {
+            $this->log('debug', "Email\\Parse->parse - invalid - {$ctx->invalid_reason}\n\$ctx->original_address {$ctx->original_address}\n\$emails: {$ctx->emails}");
+        }
     }
 
     /**
@@ -411,9 +435,10 @@ class Parse
      */
     private function createContext(string $emails, bool $multiple, array $chars): ParseContext
     {
-        // In single-address mode CR and LF are not trimmed — a lone addr-spec has no
-        // line endings — unless trimSingleAddressWhitespace allows it.
+        // In single-address mode CR and LF count only in a fold, unless
+        // trimSingleAddressWhitespace allows them.
         $allowedWhitespace = $this->options->getAllowedWhitespace();
+        $allowFolding = isset($allowedWhitespace["\r"], $allowedWhitespace["\n"]);
         if (!$multiple && !$this->options->trimSingleAddressWhitespace) {
             unset($allowedWhitespace["\r"], $allowedWhitespace["\n"]);
         }
@@ -427,7 +452,7 @@ class Parse
         $ctx->bannedChars = $this->options->getBannedChars();
         $ctx->useWhitespaceAsSeparator = $this->options->getUseWhitespaceAsSeparator();
         $ctx->allowedWhitespace = $allowedWhitespace;
-        $ctx->allowFolding = isset($allowedWhitespace["\r"], $allowedWhitespace["\n"]);
+        $ctx->allowFolding = $allowFolding;
         // A normalizer callback can reach the options through the deprecated setters;
         // the running parse keeps the configuration it started with.
         $ctx->options = $this->options->localPartNormalizer !== null ? clone $this->options : $this->options;
@@ -446,7 +471,7 @@ class Parse
             case self::STATE_SKIP_AHEAD:
                 return $this->handleStateSkipAhead($ctx, $i);
             case self::STATE_TRIM:
-                return $this->handleStateTrim($ctx, $curChar) ? $this->handleStateAddress($ctx, $curChar, '', $i) : $i;
+                return $this->handleStateTrim($ctx, $curChar, $i) ? $this->handleStateAddress($ctx, $curChar, '', $i) : $i;
             case self::STATE_SQUARE_BRACKET:
                 $this->handleStateSquareBracket($ctx, $curChar);
 
@@ -567,6 +592,12 @@ class Parse
             && $ctx->address_temp === '' && $ctx->quote_temp === '';
     }
 
+    /** Whether the character is insignificant whitespace; a CR or LF also counts as part of a fold. */
+    private function isWhitespace(ParseContext $ctx, string $curChar, int $i): bool
+    {
+        return isset($ctx->allowedWhitespace[$curChar]) || ($this->isLineBreak($curChar) && $this->isFold($ctx, $i));
+    }
+
     /** Whether the CR or LF at $i belongs to a fold: CRLF before WSP (RFC 5322 §2.2.3). */
     private function isFold(ParseContext $ctx, int $i): bool
     {
@@ -631,14 +662,14 @@ class Parse
                 break;
             case self::STATE_ADDRESS:
                 // $curChar is the error, and may itself open one.
-                $inQuote = '"' === $curChar;
+                $inQuote = $this->opensQuoteInBadEntry($ctx, $curChar, $i);
                 $inLiteral = '[' === $curChar;
 
                 break;
             case self::STATE_OBS_ROUTE:
                 $commentLevel = $ctx->commentNestLevel;
                 $inLiteral = $ctx->route_in_literal;
-                $inQuote = '"' === $curChar && 0 === $commentLevel && !$inLiteral;
+                $inQuote = 0 === $commentLevel && !$inLiteral && $this->opensQuoteInBadEntry($ctx, $curChar, $i);
 
                 break;
             default:
@@ -655,7 +686,8 @@ class Parse
     /**
      * STATE_SKIP_AHEAD: a bad address was seen; discard characters until the next
      * separator, then let the main loop transition to STATE_END_ADDRESS. A
-     * separator inside a quoted-string or comment is content (RFC 5322 §3.2.2, §3.2.4).
+     * separator inside a quoted-string or comment is content (RFC 5322 §3.2.2, §3.2.4);
+     * a stray '"' is an ordinary character.
      * Consumes the whole stretch in one call.
      *
      * @return int Index of the last character consumed
@@ -708,7 +740,7 @@ class Parse
         if ($ctx->skip_literal) {
             return false; // `"` and `(` are plain dtext in a domain literal (RFC 5322 §3.4.1).
         }
-        $ctx->skip_quote = '"' === $curChar;
+        $ctx->skip_quote = $this->opensQuoteInBadEntry($ctx, $curChar, $i);
         $ctx->skip_comment_level = '(' === $curChar ? 1 : 0;
 
         return true;
@@ -720,16 +752,16 @@ class Parse
      * @return bool true when the character is ordinary and parsing should fall
      *              through to STATE_ADDRESS; false when it was consumed here
      */
-    private function handleStateTrim(ParseContext $ctx, string $curChar): bool
+    private function handleStateTrim(ParseContext $ctx, string $curChar, int $i): bool
     {
         // An empty list element (`a@b,,c@d`) is allowed by RFC 5322 §4.4.
-        if (isset($ctx->allowedWhitespace[$curChar]) || ($ctx->multiple && isset($ctx->separators[$curChar]))) {
+        if ($this->isWhitespace($ctx, $curChar, $i) || ($ctx->multiple && isset($ctx->separators[$curChar]))) {
             return false;
         }
         $ctx->state = self::STATE_ADDRESS;
         if ('"' == $curChar) {
             $ctx->original_address .= $curChar;
-            $ctx->state = self::STATE_QUOTE;
+            $this->startQuote($ctx, $i);
 
             return false;
         }
@@ -778,12 +810,12 @@ class Parse
             $this->handleAddressSeparator($ctx, $i);
         } elseif (isset(self::ATEXT[$curChar])) {
             return $this->handleAddressAtext($ctx, $curChar, $i);
-        } elseif (isset($ctx->allowedWhitespace[$curChar])) {
+        } elseif ($this->isWhitespace($ctx, $curChar, $i)) {
             $this->handleAddressWhitespace($ctx, $curChar, $i);
         } elseif ('.' === $curChar) {
             $this->handleAddressDot($ctx, $prevChar);
         } else {
-            $this->handleAddressSpecial($ctx, $curChar);
+            $this->handleAddressSpecial($ctx, $curChar, $i);
         }
 
         return $i;
@@ -920,7 +952,7 @@ class Parse
     }
 
     /** RFC 5322 §3.2.3 specials but the period, and everything that is neither these nor atext. */
-    private function handleAddressSpecial(ParseContext $ctx, string $curChar): void
+    private function handleAddressSpecial(ParseContext $ctx, string $curChar, int $i): void
     {
         switch ($curChar) {
             case '<':
@@ -932,7 +964,7 @@ class Parse
 
                 break;
             case '"':
-                $this->openQuote($ctx);
+                $this->openQuote($ctx, $i);
 
                 break;
             case '@':
@@ -985,7 +1017,7 @@ class Parse
         }
     }
 
-    private function openQuote(ParseContext $ctx): void
+    private function openQuote(ParseContext $ctx, int $i): void
     {
         if ($this->isPastAt($ctx)) {
             $ctx->fail('Quote \'"\' found where it shouldn\'t be', Err::MisplacedQuote);
@@ -1001,7 +1033,63 @@ class Parse
             }
         }
         $ctx->local_after_dot = false;
-        $ctx->state = self::STATE_QUOTE;
+        $this->startQuote($ctx, $i);
+    }
+
+    /** Enters the quoted-string opened at $i. In a list, one that never ends is an error here, so that it cannot take the rest along. */
+    private function startQuote(ParseContext $ctx, int $i): void
+    {
+        if ($this->quoteCloses($ctx, $i)) {
+            $ctx->state = self::STATE_QUOTE;
+        } else {
+            $ctx->fail('No ending quote: \'"\'', Err::UnterminatedQuote);
+        }
+    }
+
+    /** Whether the '"' at $i has a closing quote (RFC 5322 §3.2.4). Only lists look ahead. */
+    private function quoteCloses(ParseContext $ctx, int $i): bool
+    {
+        return !$ctx->multiple || $this->closingQuote($ctx, $i) < $ctx->len;
+    }
+
+    /** Offset of the quote that closes the one at $i, or the length of the input. */
+    private function closingQuote(ParseContext $ctx, int $i): int
+    {
+        // The quotes between two that match are the targets of quoted-pairs, so the
+        // last answer holds for them too, and no stretch is scanned twice.
+        if ($i < $ctx->quote_start || $i >= $ctx->quote_end) {
+            $ctx->quote_start = $i;
+            for ($end = $i + 1; $end < $ctx->len && '"' !== $ctx->chars[$end]; ++$end) {
+                if ('\\' === $ctx->chars[$end]) {
+                    ++$end;
+                }
+            }
+            $ctx->quote_end = min($end, $ctx->len);
+        }
+
+        return $ctx->quote_end;
+    }
+
+    /**
+     * Whether the character at $i, in a bad list entry, is a '"' that opens a quoted-string. It is a stray if
+     * nothing closes it, or if it ends a word and the next quote starts one: in
+     * `a@b.co", c@d.co, "E, F" <g@h.co>` the second quote does not close the first.
+     */
+    private function opensQuoteInBadEntry(ParseContext $ctx, string $curChar, int $i): bool
+    {
+        if ('"' !== $curChar || !$this->quoteCloses($ctx, $i)) {
+            return false;
+        }
+
+        return !$ctx->multiple
+            || !$this->isWordCharacter($ctx->chars[$i - 1] ?? '', [']' => true, '>' => true])
+            || !$this->isWordCharacter($ctx->chars[$ctx->quote_end + 1] ?? '');
+    }
+
+    /** @param array<string, bool> $also */
+    private function isWordCharacter(string $char, array $also = []): bool
+    {
+        return $char > "\x7f" || isset(self::ATEXT[$char]) || isset($also[$char]);
     }
 
     /** '[': a domain literal is the entire domain (RFC 5322 §3.4.1). */
@@ -1214,15 +1302,33 @@ class Parse
         if ($ctx->multiple) {
             return;
         }
-        // Single mode has no next address, so whitespace outside the allowed set
-        // (a dangling CR or LF) is invalid trailing content, not a separator.
-        for (; $i < $ctx->len && isset(self::WHITESPACE[$ctx->chars[$i]]); ++$i) {
-            if (!isset($ctx->allowedWhitespace[$ctx->chars[$i]])) {
+        // Single mode has no next address: whitespace outside the allowed set is invalid
+        // trailing content, and so is a line break before or in the text that follows.
+        $textStart = $ctx->whitespace_run_end;
+        $hasText = $textStart < $ctx->len;
+        for ($end = $hasText ? $ctx->len : $textStart; $i < $end; ++$i) {
+            $char = $ctx->chars[$i];
+            if ($hasText && $this->isLineBreak($char) ? !$this->isFold($ctx, $i) : ($i < $textStart && !$this->isWhitespace($ctx, $char, $i))) {
                 $ctx->fail('Disallowed whitespace after address', Err::WhitespaceInAddress);
+                $ctx->state = self::STATE_ADDRESS; // the rest is part of the bad address
 
                 return;
             }
         }
+        if ($hasText && !$this->isAllowed($ctx, 'allowTextAfterAddress', $ctx->options->allowTextAfterAddress)) {
+            $ctx->fail('Text found after the address - only one email address allowed', Err::TextAfterAddress);
+            $ctx->state = self::STATE_ADDRESS;
+        }
+    }
+
+    /** Whether the options allow it, or still accept it until 4.0. That is noted, for a notice if the address is valid. */
+    private function isAllowed(ParseContext $ctx, string $rule, bool $allowed): bool
+    {
+        if (!$allowed && $ctx->options->isDeferred($rule)) {
+            return $ctx->deferred_rules[$rule] = true;
+        }
+
+        return $allowed;
     }
 
     /**
@@ -1297,7 +1403,7 @@ class Parse
 
             return true;
         }
-        if ($ctx->local_mixed_words && $ctx->options->validateQuotedContent) {
+        if ($ctx->local_mixed_words && $ctx->options->validateQuotedContent && !$this->isAllowed($ctx, 'allowObsLocalPart', false)) {
             // RFC 5321 §4.1.2 Local-part is Dot-string / Quoted-string, so a
             // Quoted-string is the whole local part.
             $ctx->fail('A quoted word cannot be joined to other words with \'.\'; quote the whole local part', Err::ObsLocalPartNotAllowed);
@@ -1408,12 +1514,9 @@ class Parse
     private function routeCloses(ParseContext $ctx, int $i): bool
     {
         $depth = 0;
-        $literal = false;
         for (; $i < $ctx->len; ++$i) {
             $c = $ctx->chars[$i];
-            if ($literal) {
-                $literal = ']' !== $c;
-            } elseif ('(' === $c) {
+            if ('(' === $c) {
                 ++$depth;
             } elseif ($depth > 0) {
                 if ('\\' === $c) {
@@ -1422,7 +1525,7 @@ class Parse
                     --$depth;
                 }
             } elseif ('[' === $c) {
-                $literal = true;
+                $i = $this->endOfLiteral($ctx, $i);
             } elseif (':' === $c || '>' === $c) {
                 return true;
             } elseif ('<' === $c || '"' === $c) {
@@ -1431,6 +1534,16 @@ class Parse
         }
 
         return false;
+    }
+
+    /** Offset of the ']' that ends the literal opened at $i, or the length of the input: '[' and '\' are not dtext (RFC 5322 §3.4.1). */
+    private function endOfLiteral(ParseContext $ctx, int $i): int
+    {
+        do {
+            $c = $ctx->chars[++$i] ?? '[';
+        } while (']' !== $c && '[' !== $c && '\\' !== $c);
+
+        return ']' === $c ? $i : $ctx->len;
     }
 
     /**
@@ -1541,12 +1654,9 @@ class Parse
             || (!$ctx->allowFolding && strpbrk($ctx->obs_route, "\r\n") !== false)) {
             return false;
         }
-        if ($ctx->options->allowUtf8Domain) {
-            return true;
-        }
         $withoutComments = (string) preg_replace('/(\[[^\]]*+\])|(\((?:[^()\\\\]|\\\\.|(?2))*+\))/s', '$1', $ctx->obs_route);
 
-        return !preg_match(self::NON_ASCII, $withoutComments);
+        return $this->isCharsetAllowed($ctx, $withoutComments);
     }
 
     /**
@@ -1573,9 +1683,7 @@ class Parse
         if (!$escaped && ("\r" === $curChar || "\n" === $curChar) && $this->isFold($ctx, $i)) {
             return $i; // Folding is not content (RFC 5322 §2.2.3, §3.2.4).
         }
-        if (isset(self::C0_CONTROLS[$curChar]) && $ctx->options->rejectC0Controls) {
-            // qtext (RFC 5322 §3.2.4) excludes C0 controls; a bare CR or LF
-            // inside a quoted-string is not valid (only a CRLF fold with WSP is).
+        if ($this->isRejectedControl($ctx, $curChar)) {
             $ctx->fail('Control character in quoted string', Err::InvalidCharInQuotedString);
 
             return $i;
@@ -1598,7 +1706,7 @@ class Parse
             $ctx->atext_after_quote = true;
             ++$i;
             if ('"' !== ($ctx->chars[$i + 1] ?? '')) {
-                $ctx->state = self::STATE_QUOTE;
+                $this->startQuote($ctx, $i);
                 $ctx->after_closing_quote = false;
 
                 break;
@@ -1652,14 +1760,24 @@ class Parse
     }
 
     /**
-     * ctext (RFC 5322 §3.2.2) excludes C0 controls, and RFC 6532 §3.1 excludes C1
-     * controls. A CR or LF is allowed only in a fold.
+     * qtext and ctext (RFC 5322 §3.2.4, §3.2.2) exclude C0 controls. A CR or LF outside
+     * a fold could inject a header line (§2.2), so no option allows it.
+     */
+    private function isRejectedControl(ParseContext $ctx, string $curChar): bool
+    {
+        return $this->isLineBreak($curChar) || ($ctx->options->rejectC0Controls && isset(self::C0_CONTROLS[$curChar]));
+    }
+
+    /**
+     * ctext (RFC 5322 §3.2.2) excludes C0 controls, and RFC 6530 §10.1 prohibits C1
+     * controls. A CR or LF is allowed only in a fold, whatever the options.
      */
     private function isControlInComment(ParseContext $ctx, string $curChar, int $i): bool
     {
         if (isset(self::C0_CONTROLS[$curChar])) {
-            return $ctx->options->rejectC0Controls
-                && ($ctx->comment_escaped || ("\r" !== $curChar && "\n" !== $curChar) || !$this->isFold($ctx, $i));
+            $isFold = !$ctx->comment_escaped && $this->isLineBreak($curChar) && $this->isFold($ctx, $i);
+
+            return !$isFold && $this->isRejectedControl($ctx, $curChar);
         }
 
         return $ctx->options->rejectC1Controls && preg_match(self::C1_CONTROL, $curChar) === 1;
@@ -1733,11 +1851,10 @@ class Parse
         // Piecewise: a space where a comment stood between words, and the
         // position of each unquoted backslash (see displayName()).
         $from = 0;
+        $next = 0; // both lists are in order
         foreach ([...array_keys($ctx->temp_gaps), strlen($word)] as $to) {
-            foreach ($ctx->temp_backslashes as $at) {
-                if ($at >= $from && $at < $to) {
-                    $ctx->name_backslashes[] = strlen($ctx->name_parsed) + $at - $from;
-                }
+            for (; ($at = $ctx->temp_backslashes[$next] ?? $to) < $to; ++$next) {
+                $ctx->name_backslashes[] = strlen($ctx->name_parsed) + $at - $from;
             }
             $ctx->name_parsed .= substr($word, $from, $to - $from);
             if ($to < strlen($word) && $to > $from) {
@@ -1812,6 +1929,9 @@ class Parse
             $this->validateLengths($ctx);
         }
 
+        if (!$ctx->invalid) {
+            $ctx->broken_rules += $ctx->deferred_rules;
+        }
         $emailAddresses[] = $this->buildAddress($ctx);
 
         return $ctx->invalid;
@@ -1823,13 +1943,11 @@ class Parse
         // DNS root-label dot ("example.com.", RFC 1034 §3.1 presentation form).
         // Neither RFC 5321 §4.1.2 Domain nor RFC 5322 dot-atom allows it: rejected
         // under rejectTrailingDot (the RFC presets), else stripped for leniency.
-        $trailingDot = str_ends_with($ctx->domain, '.');
-        if ($trailingDot && !$ctx->options->rejectTrailingDot) {
-            $ctx->domain = substr($ctx->domain, 0, -1);
-        }
+        $rejectDot = str_ends_with($ctx->domain, '.') && !$this->dropTrailingDot($ctx);
         // Checked on the mapped form: IDNA turns full-width digits and dots into ASCII.
         $mapped = $ctx->domain;
-        $domainAscii = $ctx->options->allowUtf8Domain ? $this->normalizeDomainAscii($mapped) : $mapped;
+        $charsetAllowed = $this->isCharsetAllowed($ctx, $mapped);
+        $domainAscii = $charsetAllowed ? $this->normalizeDomainAscii($mapped) : $mapped;
         $quad = (string) $domainAscii;
         if (preg_match('/^\d+\.\d+\.\d+\.\d+$/D', $quad)) {
             $ctx->ip = $quad;
@@ -1845,11 +1963,31 @@ class Parse
             $this->log('error', "Email\\Parse->addAddress - both an IP address '{$ctx->ip}' and a domain '{$ctx->domain}' found for the email address '{$ctx->original_address}'\n");
         } elseif ($ctx->ip !== '') {
             $this->validateAddressLiteral($ctx);
-        } elseif ($trailingDot && $ctx->options->rejectTrailingDot) {
+        } elseif ($rejectDot) {
             $ctx->fail('Domain must not end with a trailing dot', Err::TrailingDotNotAllowed);
+        } elseif (!$charsetAllowed) {
+            // RFC 5321 §4.1.2 Domain is ASCII; U-labels need RFC 6531 (allowUtf8Domain).
+            $ctx->fail("UTF-8 characters not allowed in domain: {$ctx->domain}", Err::Utf8NotAllowedInDomain);
         } elseif ($ctx->domain !== '') {
             $this->validateHostName($ctx, $mapped, $domainAscii);
         }
+    }
+
+    /** @return bool false if the options reject the dot */
+    private function dropTrailingDot(ParseContext $ctx): bool
+    {
+        if (!$this->isAllowed($ctx, 'rejectTrailingDot', !$ctx->options->rejectTrailingDot)) {
+            return false;
+        }
+        $ctx->domain = substr($ctx->domain, 0, -1);
+
+        return true;
+    }
+
+    /** Whether the domain is ASCII, or may have U-labels (RFC 6531 §3.3). */
+    private function isCharsetAllowed(ParseContext $ctx, string $domain): bool
+    {
+        return $ctx->options->allowUtf8Domain || !preg_match(self::NON_ASCII, $domain) || $this->isAllowed($ctx, 'allowUtf8Domain', false);
     }
 
     /** RFC 5321 §4.1.3. A bare dotted quad is stored as a literal too. */
@@ -1881,12 +2019,6 @@ class Parse
     /** @param string|null $domainAscii the A-label form of $mapped, null when it has none */
     private function validateHostName(ParseContext $ctx, string $mapped, ?string $domainAscii): void
     {
-        // RFC 5321 §4.1.2 Domain is ASCII; U-labels need RFC 6531 (allowUtf8Domain).
-        if (!$ctx->options->allowUtf8Domain && preg_match(self::NON_ASCII, $ctx->domain)) {
-            $ctx->fail("UTF-8 characters not allowed in domain: {$ctx->domain}", Err::Utf8NotAllowedInDomain);
-
-            return;
-        }
         // RFC 6531 §3.3 / RFC 5891 §5.2: U-labels must be in NFC before IDNA processing.
         if ($ctx->options->applyNfcNormalization) {
             $nfc = $this->normalizeUtf8($ctx->domain);
@@ -1919,7 +2051,8 @@ class Parse
             $ctx->fail("Display name '{$ctx->name_parsed}' must be a quoted-string or atext-only phrase per RFC 5322 §3.2.5", Err::InvalidDisplayNamePhrase);
         } elseif ($ctx->in_angle_addr) {
             $ctx->fail("No closing angle bracket: '>'", Err::IncompleteAddress);
-        } elseif (!$ctx->options->allowNameWithoutAngleAddr && !$ctx->had_angle_addr && $ctx->name_has_word) {
+        } elseif (!$ctx->had_angle_addr && $ctx->name_has_word
+            && !$this->isAllowed($ctx, 'allowNameWithoutAngleAddr', $ctx->options->allowNameWithoutAngleAddr)) {
             $ctx->fail("Display name '{$ctx->name_parsed}' must be followed by an address in angle brackets", Err::NameWithoutAngleAddr);
         }
     }
@@ -2160,7 +2293,7 @@ class Parse
         }
         // RFC 6531 §3.3 extends atext with UTF8-non-ascii; spaces, controls and
         // invisible formatting characters are refused unquoted all the same.
-        if (($hasUtf8 && preg_match(ParseContext::UTF8_NOT_ATEXT, $nfc)) || !preg_match($this->localPartPattern($opts), $nfc)) {
+        if (($hasUtf8 && preg_match(ParseContext::notAtext($opts->applyNfcNormalization), $nfc)) || !preg_match($this->localPartPattern($opts), $nfc)) {
             return $this->localPartError('Local part contains invalid characters', Err::LocalPartContainsInvalidChars);
         }
 
@@ -2235,7 +2368,7 @@ class Parse
     }
 
     /**
-     * RFC 5321 §4.1.2 Domain, RFC 1035 §2.3.4. A label may start with a digit (RFC 1123 §2.1).
+     * RFC 5321 §4.1.2 Domain, RFC 1035 §2.3.1 and §2.3.4. A label may start with a digit (RFC 1123 §2.1).
      *
      * @param string $domain in A-label form
      *

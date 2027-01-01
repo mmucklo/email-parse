@@ -12,7 +12,7 @@ use PHPUnit\Framework\TestCase;
 /**
  * Keeps formal/lean/ParserModel.lean in step with the parser: replays the
  * model's verdicts (formal/lean/ParserModel.golden) against parseSingle()
- * under rfc5321(). Runs without Lean; after changing either, regenerate the
+ * under rfc5321(), with the rules that 3.10 defers to 4.0 set. Runs without Lean; after changing either, regenerate the
  * golden file from formal/lean/ with `lean --run ParserModel.lean ParserModel.golden`.
  */
 class LeanModelDriftTest extends TestCase
@@ -47,7 +47,7 @@ class LeanModelDriftTest extends TestCase
         }
         $this->assertNotSame([], $families);
 
-        $parser = new Parse(null, ParseOptions::rfc5321());
+        $parser = new Parse(null, RulesOf40::apply(ParseOptions::rfc5321()));
         $count = 0;
         $mismatches = [];
         foreach ($families as $lists) {

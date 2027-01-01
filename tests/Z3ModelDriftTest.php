@@ -11,7 +11,7 @@ use PHPUnit\Framework\TestCase;
 /**
  * Keeps formal/z3/model.py in step with the parser: replays the model's
  * verdict for every string of up to five tokens against parseSingle() under
- * rfc5322(). Runs without Z3; after changing either, regenerate the golden
+ * rfc5322(), with the rules that 3.10 defers to 4.0 set. Runs without Z3; after changing either, regenerate the golden
  * file from formal/z3/ with `python3 check.py golden`.
  */
 class Z3ModelDriftTest extends TestCase
@@ -27,7 +27,7 @@ class Z3ModelDriftTest extends TestCase
         $this->assertSame(array_map('strval', array_keys(self::TEXT)), str_split($tokens));
         $accepted = array_fill_keys($lines, true);
 
-        $parser = new Parse(null, ParseOptions::rfc5322());
+        $parser = new Parse(null, RulesOf40::apply(ParseOptions::rfc5322())->withAllowTextAfterAddress(true));
         $level = [''];
         $mismatches = [];
         for ($len = 1; $len <= (int) $max; ++$len) {

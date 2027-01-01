@@ -35,14 +35,26 @@ final class ParseInvariants
         foreach (['legacy', 'rfc5322', 'rfc6531'] as $preset) {
             $this->presets["$preset, comma only"] = $this->presets[$preset]->withUseWhitespaceAsSeparator(false);
         }
+        // The rules that 4.0 applies and 3.10 only warns about.
+        foreach (['rfc5321', 'rfc5322'] as $preset) {
+            $this->presets["$preset, as in 4.0"] = $this->presets[$preset]->withAllowUtf8Domain(false)->withRejectTrailingDot(true)
+                ->withAllowNameWithoutAngleAddr(false)->withAllowObsLocalPart(false)->withAllowTextAfterAddress(false);
+        }
         $this->parsers = array_map(static fn (ParseOptions $o): Parse => new Parse(null, $o), $this->presets);
     }
 
     /** @throws InvariantViolation */
     public function check(string $input): void
     {
-        foreach ($this->parsers as $preset => $parser) {
-            $this->checkPreset($preset, $parser, $input);
+        // Deprecation notices are expected; anything else is a finding.
+        set_error_handler(static fn (int $no): bool => $no === E_USER_DEPRECATED);
+
+        try {
+            foreach ($this->parsers as $preset => $parser) {
+                $this->checkPreset($preset, $parser, $input);
+            }
+        } finally {
+            restore_error_handler();
         }
     }
 
@@ -56,10 +68,10 @@ final class ParseInvariants
         $many = $parser->parseMultiple($input);
 
         // The array API, typed API and stream describe the same parse.
-        if (self::legacyParse($parser, $input, false) !== $one->toArray()) {
+        if ($parser->parse($input, false) !== $one->toArray()) {
             $fail('parse(single) != parseSingle()->toArray()');
         }
-        if (self::legacyParse($parser, $input, true) !== $many->toArray()) {
+        if ($parser->parse($input, true) !== $many->toArray()) {
             $fail('parse(multiple) != parseMultiple()->toArray()');
         }
         $streamed = array_map(
@@ -95,8 +107,8 @@ final class ParseInvariants
             if (($one->name[0] ?? '') === '"' && self::decode($list[0]->nameParsed) !== $name) {
                 $fail("$what changes the display name", $form);
             }
-            if (strpbrk($form, "\r\n") !== false && !str_contains($one->name . $one->localPart, '"')) {
-                $fail("$what has a line break outside quotes", $form);
+            if (strpbrk($form, "\r\n") !== false) {
+                $fail("$what has a line break", $form);
             }
         }
 
@@ -149,8 +161,8 @@ final class ParseInvariants
         if (($before[0]->address ?? '') !== 's@t.co' || self::arrays(array_slice($before, 1)) !== self::arrays($many->emailAddresses)) {
             $fail('an address before the input changes the result');
         }
-        // An open quote, comment, literal or route may take the rest of the list.
-        if (strpbrk($input, '"([<\\') === false) {
+        // An open comment, literal or route may take the rest of the list.
+        if (strpbrk($input, '([<') === false) {
             $after = $parser->parseMultiple($input . ',u@v.co')->emailAddresses;
             if ($after === [] || $after[count($after) - 1]->address !== 'u@v.co') {
                 $fail('an address after the input is lost');
@@ -165,23 +177,6 @@ final class ParseInvariants
     private static function arrays(array $addresses): array
     {
         return array_map(static fn (ParsedEmailAddress $a): array => $a->toArray(), array_values($addresses));
-    }
-
-    /**
-     * parse() is deprecated; compare against it without letting its notice
-     * reach the fuzzer's error handler.
-     *
-     * @return array<string, mixed>
-     */
-    private static function legacyParse(Parse $parser, string $input, bool $multiple): array
-    {
-        set_error_handler(static fn (int $no): bool => $no === E_USER_DEPRECATED);
-
-        try {
-            return $parser->parse($input, $multiple);
-        } finally {
-            restore_error_handler();
-        }
     }
 
     /** Resolve RFC 5322 §3.2.1 quoted-pairs so raw and decoded forms compare equal. */

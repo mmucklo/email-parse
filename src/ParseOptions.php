@@ -13,12 +13,19 @@ class ParseOptions
     /**
      * Whitespace characters treated as insignificant (folding/separators in
      * multi-address mode; trimmable). A whitespace character outside this set is
-     * an invalid character. In single-address parsing, CR and LF are always
-     * rejected regardless of this set — a lone addr-spec has no line endings.
+     * an invalid character. In single-address parsing, CR and LF count only as part
+     * of a fold (CRLF before a space or tab, RFC 5322 §2.2.3), unless
+     * trimSingleAddressWhitespace is on.
      *
      * @var array<string, bool>
      */
     private array $allowedWhitespace = [];
+    /** RFC 5322 §4.4: dots anywhere in the local part, and quoted words joined to others. */
+    public readonly bool $allowObsLocalPart;
+    /** Whether parseSingle() ignores text after the address. */
+    public readonly bool $allowTextAfterAddress;
+    /** @var array<string, true> Rules that only raise a notice until 4.0, see isDeferred(). */
+    private array $deferred = [];
 
     /**
      * The defaults are the behavior of v2.x. Presets such as rfc5322() follow an RFC,
@@ -30,7 +37,7 @@ class ParseOptions
      * @param LengthLimits|null $lengthLimits       Email length limits; RFC defaults when null.
      *
      * @param bool              $allowUtf8LocalPart        Allow UTF-8 in local-part (RFC 6531 §3.3, 6532 §3.2).
-     * @param bool              $allowObsLocalPart         Allow obs-local-part (RFC 5322 §4.4): leading/trailing/consecutive dots.
+     * @param bool|null         $allowObsLocalPart         Allow obs-local-part (RFC 5322 §4.4: `"a".b`), and leading, trailing and consecutive dots, which no RFC allows. Off when null.
      * @param bool              $allowQuotedString         Allow quoted-string local-part (RFC 5322 §3.2.4, 5321 §4.1.2).
      * @param bool              $validateQuotedContent     Validate quoted strings by RFC 5321 §4.1.2: qtext/quoted-pair rules, and a quoted string must be the whole local part (`"a".b` is rejected unless allowObsLocalPart).
      * @param bool              $rejectEmptyQuotedLocalPart Reject `""@domain` (RFC 5321 EID 5414).
@@ -39,12 +46,12 @@ class ParseOptions
      * @param bool              $requireFqdn               Require fully-qualified domain name (RFC 5321 §2.3.5).
      * @param bool              $validateIpGlobalRange     Validate IP literals are in the global range.
      * @param bool              $rejectC0Controls          Reject C0 control chars U+0000-U+001F (RFC 5321 §4.1.2).
-     * @param bool              $rejectC1Controls          Reject C1 control chars U+0080-U+009F (RFC 6530 §10.1, 6532 §3.2).
-     * @param bool              $applyNfcNormalization     Apply NFC Unicode normalization (RFC 6532 §3.1).
+     * @param bool              $rejectC1Controls          Reject C1 control chars U+0080-U+009F (RFC 6530 §10.1).
+     * @param bool              $applyNfcNormalization     Apply NFC Unicode normalization (RFC 6532 §3.1). Also accepts the invisible joiners U+200C and U+200D in an unquoted local part, as some scripts need them.
      * @param bool              $enforceLengthLimits       Enforce RFC 5321 §4.5.3.1 length limits.
      * @param bool              $includeDomainAscii        Emit punycode domain in output.
      * @param bool              $validateDisplayNamePhrase Enforce RFC 5322 §3.2.5 phrase syntax for unquoted display names (atext + WSP only).
-     * @param bool              $strictIdna                Apply full IDNA2008 conformance on U-label domains (CONTEXTJ/O, Bidi rule, STD3, nontransitional mapping).
+     * @param bool              $strictIdna                Apply full IDNA2008 conformance on U-label domains (CONTEXTJ, Bidi rule, STD3, nontransitional mapping).
      * @param bool              $allowObsRoute             Accept RFC 5322 §4.4 obs-route source-route prefix inside angle-addr (e.g. `<@host1,@host2:user@host3>`); the route is captured and the real addr-spec is used ("accept and discard" per spec).
      * @param bool              $trimSingleAddressWhitespace Trim line breaks around a single address too, not only spaces and tabs.
      * @param bool              $strictMultiWhitespace     In a list, do not absorb whitespace inside an address (`local @domain`).
@@ -53,6 +60,7 @@ class ParseOptions
      * @param ?\Closure         $localPartNormalizer       Optional callback `fn(string $localPart, string $domain): string` invoked after local-part validation succeeds. The returned string replaces `local_part_parsed` in the output (and is re-quoted if needed). Typical uses: Gmail dot-insensitivity, `+tag` plus-addressing.
      * @param bool              $allowNameWithoutAngleAddr Accept a display name with no angle-addr (`John j@x.com`). RFC 5322 §3.4 name-addr requires `<…>`.
      * @param bool              $separatorEndsDomainLiteral After an error in a list, let a separator inside `[…]` end the bad entry. RFC 5322 §3.4.1 makes it content, so it is off in every preset.
+     * @param bool|null         $allowTextAfterAddress     Let parseSingle() ignore text after the address (`a@b.com text`). When null, it does so with a deprecation notice; 4.0 rejects the text.
      */
     public function __construct(
         array $bannedChars = [],
@@ -61,7 +69,7 @@ class ParseOptions
         ?LengthLimits $lengthLimits = null,
         array $allowedWhitespace = [' ', "\t", "\r", "\n"],
         public readonly bool $allowUtf8LocalPart = true,
-        public readonly bool $allowObsLocalPart = false,
+        ?bool $allowObsLocalPart = null,
         public readonly bool $allowQuotedString = true,
         public readonly bool $validateQuotedContent = false,
         public readonly bool $rejectEmptyQuotedLocalPart = false,
@@ -84,7 +92,16 @@ class ParseOptions
         public readonly ?\Closure $localPartNormalizer = null,
         public readonly bool $allowNameWithoutAngleAddr = true,
         public readonly bool $separatorEndsDomainLiteral = false,
+        ?bool $allowTextAfterAddress = null,
     ) {
+        $this->allowObsLocalPart = $allowObsLocalPart ?? false;
+        $this->allowTextAfterAddress = $allowTextAfterAddress ?? false;
+        if ($allowObsLocalPart === null) {
+            $this->deferred['allowObsLocalPart'] = true;
+        }
+        if ($allowTextAfterAddress === null) {
+            $this->deferred['allowTextAfterAddress'] = true;
+        }
         foreach ($bannedChars as $char) {
             $this->bannedChars[$char] = true;
         }
@@ -104,19 +121,44 @@ class ParseOptions
         return $this->allowedWhitespace;
     }
 
+    /**
+     * Whether the value of this rule is not applied yet: until 4.0, an address it
+     * would reject is accepted with a deprecation notice. An option set explicitly
+     * is never deferred.
+     *
+     * @internal
+     */
+    public function isDeferred(string $rule): bool
+    {
+        return isset($this->deferred[$rule]);
+    }
+
+    /**
+     * Defers the rules of a preset that 3.9 did not apply.
+     *
+     * @param array<int, string> $rules
+     */
+    private static function deferring(array $rules, self $options): self
+    {
+        $options->deferred += array_fill_keys($rules, true);
+
+        return $options;
+    }
+
     // ===== RFC Preset Factory Methods =====
 
     /**
      * RFC 5321 Mailbox — strict ASCII-only, matching what SMTP servers must accept.
      *
      * Follows RFC 5321 §4.1.2 (Local-part), §4.1.3 (domain literals),
-     * §4.5.3.1 (length limits), and §2.3.5 (FQDN). No obs-local-part, no UTF-8.
+     * §4.5.3.1 (length limits), and §2.3.5 (FQDN). No obs-local-part, no UTF-8 in the address.
+     *
+     * 3.10 still accepts what UPGRADE.md lists under "Addresses that 4.0 rejects", with a notice: see isDeferred().
      */
     public static function rfc5321(): self
     {
-        return new self(
+        return self::deferring(['allowUtf8Domain', 'rejectTrailingDot', 'allowNameWithoutAngleAddr'], new self(
             allowUtf8LocalPart: false,
-            allowObsLocalPart: false,
             allowQuotedString: true,
             validateQuotedContent: true,
             rejectEmptyQuotedLocalPart: true,
@@ -131,7 +173,7 @@ class ParseOptions
             includeDomainAscii: false,
             rejectTrailingDot: true,
             allowNameWithoutAngleAddr: false,
-        );
+        ));
     }
 
     /**
@@ -143,9 +185,8 @@ class ParseOptions
      */
     public static function rfc6531(): self
     {
-        return new self(
+        return self::deferring(['rejectTrailingDot', 'allowNameWithoutAngleAddr'], new self(
             allowUtf8LocalPart: true,
-            allowObsLocalPart: false,
             allowQuotedString: true,
             validateQuotedContent: true,
             rejectEmptyQuotedLocalPart: true,
@@ -161,21 +202,20 @@ class ParseOptions
             strictIdna: true,
             rejectTrailingDot: true,
             allowNameWithoutAngleAddr: false,
-        );
+        ));
     }
 
     /**
      * RFC 5322 addr-spec — recommended default for new code.
      *
-     * ASCII only. A leading, trailing or doubled dot is rejected (§3.2.3 dot-atom; the
+     * ASCII only, except in names. A leading, trailing or doubled dot is rejected (§3.2.3 dot-atom; the
      * words of a §4.4 obs-local-part are not empty either). rfc2822() and
      * `->withAllowObsLocalPart(true)` accept them.
      */
     public static function rfc5322(): self
     {
-        return new self(
+        return self::deferring(['allowUtf8Domain', 'rejectTrailingDot', 'allowNameWithoutAngleAddr'], new self(
             allowUtf8LocalPart: false,
-            allowObsLocalPart: false,
             allowQuotedString: true,
             validateQuotedContent: false,
             rejectEmptyQuotedLocalPart: false,
@@ -191,7 +231,7 @@ class ParseOptions
             allowObsRoute: true,
             rejectTrailingDot: true,
             allowNameWithoutAngleAddr: false,
-        );
+        ));
     }
 
     /**
@@ -202,7 +242,7 @@ class ParseOptions
      */
     public static function rfc2822(): self
     {
-        return new self(
+        return self::deferring(['allowUtf8Domain'], new self(
             allowUtf8LocalPart: false,
             allowObsLocalPart: true,
             allowQuotedString: true,
@@ -218,7 +258,7 @@ class ParseOptions
             enforceLengthLimits: true,
             includeDomainAscii: false,
             allowObsRoute: true,
-        );
+        ));
     }
 
     // ===== Fluent builders =====
@@ -373,6 +413,12 @@ class ParseOptions
         return $this->cloneWith(['separatorEndsDomainLiteral' => $value]);
     }
 
+    /** @psalm-api */
+    public function withAllowTextAfterAddress(bool $value): self
+    {
+        return $this->cloneWith(['allowTextAfterAddress' => $value]);
+    }
+
     /**
      * Supply a local-part normalizer callback, or `null` to clear any current one.
      *
@@ -406,7 +452,7 @@ class ParseOptions
     {
         $get = fn (string $name, mixed $default): mixed => $overrides[$name] ?? $default;
 
-        return new self(
+        $copy = new self(
             bannedChars:                $get('bannedChars', array_keys($this->bannedChars)),
             separators:                 $get('separators', array_keys($this->separators)),
             useWhitespaceAsSeparator:   $get('useWhitespaceAsSeparator', $this->useWhitespaceAsSeparator),
@@ -438,7 +484,11 @@ class ParseOptions
                 : $this->localPartNormalizer,
             allowNameWithoutAngleAddr:  $get('allowNameWithoutAngleAddr', $this->allowNameWithoutAngleAddr),
             separatorEndsDomainLiteral: $get('separatorEndsDomainLiteral', $this->separatorEndsDomainLiteral),
+            allowTextAfterAddress:      $get('allowTextAfterAddress', $this->allowTextAfterAddress),
         );
+        $copy->deferred = array_diff_key($this->deferred, $overrides);
+
+        return $copy;
     }
 
     // ===== Deprecated setters: notice since v3.10, removed in v4.0 =====

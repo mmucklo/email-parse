@@ -377,6 +377,7 @@
 -
   emails: "tnam e@asdf.g asdfa hjkl.com, tn'''ame@asdf.ghjkl.com, tname-test1@asdf.ghjkl.com"
   multiple: false
+  allow_text_after_address: true
   result:
     address: 'tnam <e@asdf.g>'
     simple_address: e@asdf.g
@@ -395,6 +396,7 @@
 -
   emails: 'Testing D Name <tname@asdf.ghjkl.com> tname@asdf.ghjkl.com tname-test1@asdf.ghjkl.com'
   multiple: false
+  allow_text_after_address: true
   result:
     address: 'Testing D Name <tname@asdf.ghjkl.com>'
     simple_address: tname@asdf.ghjkl.com
@@ -413,6 +415,7 @@
 -
   emails: 'Testing D Name <tname@asdf.ghjkl.com> (comment) tn(comment1)ame@asdf.gh(comment2)jkl.com tname-test1(comment3)@asdf.ghjkl.com'
   multiple: false
+  allow_text_after_address: true
   result:
     address: 'Testing D Name <tname@asdf.ghjkl.com>'
     simple_address: tname@asdf.ghjkl.com
@@ -502,6 +505,7 @@
 -
   emails: 'tname@[10.0.10.45] tname@asdf.ghjkl.com, tname-test2@asdf.ghjkl.com'
   multiple: false
+  allow_text_after_address: true
   result:
     address: ''
     simple_address: ''
@@ -5466,4 +5470,25 @@
     invalid: true
     invalid_reason: 'Email address contains multiple opening "<" (either a typo or multiple emails that need to be separated by a comma or space)'
     invalid_reason_code: multiple_opening_angle
+    comments: []
+-
+  # Text after the address of a single parse
+  emails: 'a@b.com anything'
+  multiple: false
+  rfc_mode: normal
+  result:
+    address: ''
+    simple_address: ''
+    original_address: 'a@b.com anything'
+    name: ''
+    name_parsed: ''
+    local_part: a
+    local_part_parsed: a
+    domain_part: b.com
+    domain: b.com
+    domain_ascii: null
+    ip: ''
+    invalid: true
+    invalid_reason: 'Text found after the address - only one email address allowed'
+    invalid_reason_code: text_after_address
     comments: []

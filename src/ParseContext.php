@@ -14,9 +14,6 @@ final class ParseContext
     /** atext (RFC 5322 §3.2.3), for a character class delimited with `/`. */
     public const ATEXT_CLASS = 'A-Za-z0-9!#$%&\'*+\-\/=?^_`{|}~';
 
-    /** Non-ASCII that is not accepted as atext: separators, controls, format characters (ZWNJ/ZWJ excepted). */
-    public const UTF8_NOT_ATEXT = '/[^\x00-\x7F\p{L}\p{M}\p{N}\p{P}\p{S}\x{200C}\x{200D}]/u';
-
     // --- Input and configuration, set once ---
 
     /** @var array<int, string> The input split into characters (see parse()). */
@@ -43,7 +40,7 @@ final class ParseContext
     /** @var array<string, bool> Insignificant (foldable/trimmable) whitespace, as a lookup map. */
     public array $allowedWhitespace = [];
 
-    /** Whether CRLF before WSP is a fold (RFC 5322 §2.2.3); not in strict single mode. */
+    /** Whether CRLF before WSP is a fold (RFC 5322 §2.2.3): CR and LF are whitespace in the options. */
     public bool $allowFolding = false;
 
     /** Configuration this parse runs with. */
@@ -51,6 +48,14 @@ final class ParseContext
 
     /** Index just past the whitespace run last scanned. */
     public int $whitespace_run_end = 0;
+
+    /** The last '"' looked up by Parse::closingQuote(), and the quote that closes it. */
+    public int $quote_start = 0;
+
+    public int $quote_end = 0;
+
+    /** @var array<string, true> Deferred rules that a valid address of this parse broke (ParseOptions::isDeferred()). */
+    public array $broken_rules = [];
 
     // --- Position in the state machine ---
 
@@ -207,6 +212,9 @@ final class ParseContext
     /** Whether the source route reaches its end; null until a separator asks. */
     public ?bool $route_closes = null;
 
+    /** @var array<string, true> Deferred rules that the current address breaks. */
+    public array $deferred_rules = [];
+
     /** Where skip-ahead stands: inside a quoted-string, comment or domain literal. Set by enterSkipAhead(). */
     public bool $skip_quote = false;
 
@@ -288,6 +296,19 @@ final class ParseContext
         $this->route_in_literal = false;
         $this->route_closes = null;
         $this->obs_route = '';
+        $this->deferred_rules = [];
+    }
+
+    /**
+     * Non-ASCII that is not accepted as atext: separators, controls and format
+     * characters. Some scripts need two of these, the joiners ZWNJ and ZWJ (RFC 5892
+     * Appendix A).
+     *
+     * @return non-empty-string
+     */
+    public static function notAtext(bool $allowJoiners): string
+    {
+        return '/[^\x00-\x7F\p{L}\p{M}\p{N}\p{P}\p{S}' . ($allowJoiners ? '\x{200C}\x{200D}' : '') . ']/u';
     }
 
     /** Marks the address invalid. A later call replaces the reason. */

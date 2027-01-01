@@ -29,6 +29,10 @@ $ALPHA = [
 $k = count($ALPHA);
 $presets = ['legacy' => new ParseOptions(), '5321' => ParseOptions::rfc5321(), '5322' => ParseOptions::rfc5322(),
             '6531' => ParseOptions::rfc6531(), '2822' => ParseOptions::rfc2822()];
+if ($mode === 'oracle') {
+    // Explicit, or 3.10 only warns about what these rules reject.
+    $presets = array_map(fn ($o) => $o->withRejectTrailingDot($o->rejectTrailingDot)->withAllowObsLocalPart($o->allowObsLocalPart), $presets);
+}
 $parsers = array_map(fn ($o) => new Parse(null, $o), $presets);
 
 // RFC 5322 §3.4.1 addr-spec without CFWS (alphabet B has no WSP or parens).
