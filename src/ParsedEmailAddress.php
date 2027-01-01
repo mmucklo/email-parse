@@ -170,7 +170,7 @@ final class ParsedEmailAddress implements \Stringable
         // rendering it bare would produce `@domain`, which is invalid.
         if ($localValue === '') {
             $local = '""';
-        } elseif (self::isAtextDotAtom($localValue)) {
+        } elseif (self::isAtextDotAtom($localValue, ($this->localPart[0] ?? '') !== '"')) {
             $local = $localValue;
         } else {
             $local = '"' . addcslashes($localValue, '"\\') . '"';
@@ -241,13 +241,14 @@ final class ParsedEmailAddress implements \Stringable
     /**
      * True when the string conforms to RFC 5322 §3.2.3 dot-atom-text
      * (1*atext *("." 1*atext), atext per RFC 6532 §3.2) — i.e. can appear
-     * unquoted in an addr-spec. The parser refuses a leading `/` or `|` outside quotes.
+     * unquoted in an addr-spec. The parser refuses a leading `/` or `|` outside quotes,
+     * and takes ZWNJ and ZWJ there only with some options: $joiners tells whether it did.
      */
-    private static function isAtextDotAtom(string $s): bool
+    private static function isAtextDotAtom(string $s, bool $joiners): bool
     {
         // RFC 6532 §3.2: atext includes UTF8-non-ascii, as far as the parser accepts
         // it unquoted.
-        if (preg_match('/[^\x00-\x7F]/', $s) && preg_match(ParseContext::UTF8_NOT_ATEXT, $s) !== 0) {
+        if (preg_match('/[^\x00-\x7F]/', $s) && preg_match(ParseContext::notAtext($joiners), $s) !== 0) {
             return false;
         }
 

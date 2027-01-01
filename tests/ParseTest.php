@@ -92,7 +92,8 @@ class ParseTest extends \PHPUnit\Framework\TestCase
                         ->withAllowUtf8Domain(false);
                 }
 
-                return $options->withIncludeDomainAscii($includeDomainAscii);
+                return $options->withIncludeDomainAscii($includeDomainAscii)
+                    ->withAllowTextAfterAddress($test['allow_text_after_address'] ?? false);
         }
 
         // For non-legacy modes, apply banned chars, separators, length limits.
@@ -105,7 +106,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
             $options = $options->withLengthLimits($lengthLimits);
         }
 
-        return $options;
+        return $options->withAllowTextAfterAddress($test['allow_text_after_address'] ?? false);
     }
 
     public function testParseEmailAddresses()
@@ -468,7 +469,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
     public function testRejectTrailingDotOption(): void
     {
         // RFC 5321 §4.1.2 Domain and RFC 5322 dot-atom have no root-label dot: the
-        // RFC presets reject it; opting out restores the lenient strip.
+        // RFC presets reject it from 4.0; opting out keeps the lenient strip.
         foreach ([ParseOptions::rfc5321(), ParseOptions::rfc5322(), ParseOptions::rfc6531()] as $opts) {
             $this->assertSame(
                 \Email\ParseErrorCode::TrailingDotNotAllowed,
@@ -802,6 +803,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
             ['withRejectTrailingDot',          true,  'rejectTrailingDot'],
             ['withDetectConfusableDomain',     true,  'detectConfusableDomain'],
             ['withAllowNameWithoutAngleAddr',  false, 'allowNameWithoutAngleAddr'],
+            ['withAllowTextAfterAddress', true, 'allowTextAfterAddress'],
             ['withSeparatorEndsDomainLiteral', true,  'separatorEndsDomainLiteral'],
             ['withUseWhitespaceAsSeparator',   false, null],
         ];
@@ -1177,6 +1179,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
                 'allowNameWithoutAngleAddr' => false,
                 'separatorEndsDomainLiteral' => false,
                 'allowObsRoute' => false,
+                'allowTextAfterAddress' => false,
             ]],
             'rfc6531' => [ParseOptions::rfc6531(), [
                 'allowUtf8LocalPart' => true,
@@ -1198,6 +1201,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
                 'allowNameWithoutAngleAddr' => false,
                 'separatorEndsDomainLiteral' => false,
                 'allowObsRoute' => false,
+                'allowTextAfterAddress' => false,
             ]],
             'rfc5322' => [ParseOptions::rfc5322(), [
                 'allowUtf8LocalPart' => false,
@@ -1219,6 +1223,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
                 'allowNameWithoutAngleAddr' => false,
                 'separatorEndsDomainLiteral' => false,
                 'allowObsRoute' => true,
+                'allowTextAfterAddress' => false,
             ]],
             'rfc2822' => [ParseOptions::rfc2822(), [
                 'allowUtf8LocalPart' => false,
@@ -1240,6 +1245,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
                 'allowNameWithoutAngleAddr' => true,
                 'separatorEndsDomainLiteral' => false,
                 'allowObsRoute' => true,
+                'allowTextAfterAddress' => false,
             ]],
         ];
 
@@ -2699,8 +2705,8 @@ class ParseTest extends \PHPUnit\Framework\TestCase
         foreach (['[(], k@y.co', 'a@b.co["], k@y.co', "a@[\xE9(], k@y.co", 'x@@[(], k@y.co'] as $in) {
             $this->assertSame(['k@y.co'], self::valid($in), $in);
         }
-        // An unclosed quote takes the rest of the list with it, reported as an error.
-        $this->assertSame([], self::valid('x@@y.co", k@y.co'));
+        // A quote that nothing closes is an ordinary character of the bad entry.
+        $this->assertSame(['k@y.co'], self::valid('x@@y.co", k@y.co'));
         $this->assertSame([], self::valid('bad@@x (see, evil@e.com, now)', ParseOptions::rfc5322()->withUseWhitespaceAsSeparator(false)));
     }
 
@@ -2768,7 +2774,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
 
     public function testCanonicalLocalPartForms(): void
     {
-        $this->assertSame("\"a\n\"@b.com", self::single("\"a\n\"@b.com", ParseOptions::rfc2822())->canonical());
+        $this->assertSame("\"a\x01\"@b.com", self::single("\"a\x01\"@b.com", ParseOptions::rfc2822())->canonical());
         $long = str_repeat('a', 63) . '.@b.co';
         $this->assertSame($long, self::single($long, new ParseOptions())->canonical());
         $this->assertSame('"a."@b.co', self::single('a.@b.co', new ParseOptions())->canonical());
@@ -2802,8 +2808,8 @@ class ParseTest extends \PHPUnit\Framework\TestCase
             $a = self::single($in, $o);
             $this->assertSame([ParseErrorCode::InvalidUtf8Encoding, $in], [$a->invalidReasonCode, $a->originalAddress]);
         }
-        // Text after the address is ignored in single mode.
-        $this->assertSame('a@b.co', self::single("a@b.co \xE9", $o)->simpleAddress);
+        // Ignored text is not read.
+        $this->assertSame('a@b.co', self::single("a@b.co \xE9", $o->withAllowTextAfterAddress(true))->simpleAddress);
     }
 
     /** RFC 6531 §3.3 atext takes UTF8-non-ascii; invisible and spacing characters stay out. */
@@ -2853,20 +2859,21 @@ class ParseTest extends \PHPUnit\Framework\TestCase
     /** RFC 5322 §4.4 obs-domain-list: atext, literals and comments, nothing else. */
     public function testSourceRouteContent(): void
     {
-        foreach (["<@h\x01:a@b.co>", "<@\u{e9}:a@b.co>", "<@(\x01)h:a@b.co>", "<@h(\r\nX):a@b.co>", "<@h\r\n :a@b.co>", '<@h(x:a@b.co>', '<@[1:a@b.co>'] as $in) {
+        foreach (["<@h\x01:a@b.co>", "<@(\x01)h:a@b.co>", "<@h(\r\nX):a@b.co>", "<@h\r\nx:a@b.co>", '<@h(x:a@b.co>', '<@[1:a@b.co>'] as $in) {
             $this->assertTrue(self::single($in)->invalid, (string) json_encode($in));
         }
         foreach (['<@[IPv6:2001:db8::1]:u@h.com>', '<@a.com(x:y):u@h.com>', '<@a.com(x(>:\):)y):u@h.com>', '<@a(c).b:u@h.com>', "<@a(\u{e9}):u@h.com>"] as $in) {
             $this->assertSame('u@h.com', self::single($in)->simpleAddress, $in);
         }
         $this->assertSame(['u@h.com'], self::valid("<@a,\r\n @b:u@h.com>"));
+        $this->assertTrue(self::single("<@\u{e9}:a@b.co>", ParseOptions::rfc5322()->withAllowUtf8Domain(false))->invalid);
         $this->assertFalse(self::single("<@\u{e9}:a@b.co>", ParseOptions::rfc5322()->withAllowUtf8Domain(true))->invalid);
     }
 
     public function testBlankQuotedNameStillNeedsAngleBrackets(): void
     {
         foreach (['" " a@b.com', '"" a@b.com', '"x" a@b.com'] as $in) {
-            $this->assertSame(ParseErrorCode::NameWithoutAngleAddr, self::single($in)->invalidReasonCode, $in);
+            $this->assertSame(ParseErrorCode::NameWithoutAngleAddr, self::single($in, ParseOptions::rfc5322())->invalidReasonCode, $in);
         }
     }
 
@@ -2902,6 +2909,8 @@ class ParseTest extends \PHPUnit\Framework\TestCase
             return $l;
         });
         self::single('a@b.com c@d.com', $o);
+        $this->assertSame([], $seen);
+        self::single('a@b.com c@d.com', $o->withAllowTextAfterAddress(true));
         $this->assertSame(['a'], $seen);
 
         // setOptions() called from the callback does not touch the running parse.

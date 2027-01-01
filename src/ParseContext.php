@@ -14,11 +14,13 @@ final class ParseContext
     /** atext (RFC 5322 §3.2.3), for a character class delimited with `/`. */
     public const ATEXT_CLASS = 'A-Za-z0-9!#$%&\'*+\-\/=?^_`{|}~';
 
-    /** Non-ASCII that is not accepted as atext: separators, controls, format characters (ZWNJ/ZWJ excepted). */
-    public const UTF8_NOT_ATEXT = '/[^\x00-\x7F\p{L}\p{M}\p{N}\p{P}\p{S}\x{200C}\x{200D}]/u';
-
     /** Index just past the whitespace run last scanned. */
     public int $whitespaceRunEnd = 0;
+
+    /** The last '"' looked up by Parse::closingQuote(), and the quote that closes it. */
+    public int $quoteStart = 0;
+
+    public int $quoteEnd = 0;
 
     // --- Position in the state machine ---
 
@@ -199,7 +201,7 @@ final class ParseContext
      * @param array<string, bool> $bannedChars              Banned characters, as a lookup map.
      * @param bool                $useWhitespaceAsSeparator Whether whitespace acts as an address separator.
      * @param array<string, bool> $allowedWhitespace        Insignificant (foldable/trimmable) whitespace, as a lookup map.
-     * @param bool                $allowFolding             Whether CRLF before WSP is a fold (RFC 5322 §2.2.3); not in strict single mode.
+     * @param bool                $allowFolding             Whether CRLF before WSP is a fold (RFC 5322 §2.2.3): CR and LF are whitespace in the options.
      * @param ParseOptions        $options                  Configuration this parse runs with.
      */
     public function __construct(
@@ -275,6 +277,18 @@ final class ParseContext
         $this->routeInLiteral = false;
         $this->routeCloses = null;
         $this->obsRoute = '';
+    }
+
+    /**
+     * Non-ASCII that is not accepted as atext: separators, controls and format
+     * characters. Some scripts need two of these, the joiners ZWNJ and ZWJ (RFC 5892
+     * Appendix A).
+     *
+     * @return non-empty-string
+     */
+    public static function notAtext(bool $allowJoiners): string
+    {
+        return '/[^\x00-\x7F\p{L}\p{M}\p{N}\p{P}\p{S}' . ($allowJoiners ? '\x{200C}\x{200D}' : '') . ']/u';
     }
 
     /** Marks the address invalid. A later call replaces the reason. */

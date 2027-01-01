@@ -5,7 +5,7 @@ error_reporting(E_ALL & ~E_DEPRECATED & ~E_USER_DEPRECATED);
 require dirname(__DIR__, 2) . '/vendor/autoload.php';
 [, $alphabet, $max] = $argv;
 $k = strlen($alphabet);
-$parser = new Email\Parse(null, Email\ParseOptions::rfc5322());
+$parser = new Email\Parse(null, Email\ParseOptions::rfc5322()->withAllowTextAfterAddress(true));
 for ($n = 1; $n <= (int) $max; $n++) {
     for ($x = 0, $total = $k ** $n; $x < $total; $x++) {
         for ($s = '', $y = $x, $i = 0; $i < $n; $i++, $y = intdiv($y, $k)) {

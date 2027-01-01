@@ -13,8 +13,9 @@ class ParseOptions
     /**
      * Whitespace characters treated as insignificant (folding/separators in
      * multi-address mode; trimmable). A whitespace character outside this set is
-     * an invalid character. In single-address parsing, CR and LF are always
-     * rejected regardless of this set — a lone addr-spec has no line endings.
+     * an invalid character. In single-address parsing, CR and LF count only as part
+     * of a fold (CRLF before a space or tab, RFC 5322 §2.2.3), unless
+     * trimSingleAddressWhitespace is on.
      *
      * @var array<string, bool>
      */
@@ -30,7 +31,7 @@ class ParseOptions
      * @param LengthLimits|null $lengthLimits       Email length limits; RFC defaults when null.
      *
      * @param bool              $allowUtf8LocalPart        Allow UTF-8 in local-part (RFC 6531 §3.3, 6532 §3.2).
-     * @param bool              $allowObsLocalPart         Allow obs-local-part (RFC 5322 §4.4): leading/trailing/consecutive dots.
+     * @param bool              $allowObsLocalPart         Allow obs-local-part (RFC 5322 §4.4: `"a".b`), and leading, trailing and consecutive dots, which no RFC allows.
      * @param bool              $allowQuotedString         Allow quoted-string local-part (RFC 5322 §3.2.4, 5321 §4.1.2).
      * @param bool              $validateQuotedContent     Validate quoted strings by RFC 5321 §4.1.2: qtext/quoted-pair rules, and a quoted string must be the whole local part (`"a".b` is rejected unless allowObsLocalPart).
      * @param bool              $rejectEmptyQuotedLocalPart Reject `""@domain` (RFC 5321 EID 5414).
@@ -39,12 +40,12 @@ class ParseOptions
      * @param bool              $requireFqdn               Require fully-qualified domain name (RFC 5321 §2.3.5).
      * @param bool              $validateIpGlobalRange     Validate IP literals are in the global range.
      * @param bool              $rejectC0Controls          Reject C0 control chars U+0000-U+001F (RFC 5321 §4.1.2).
-     * @param bool              $rejectC1Controls          Reject C1 control chars U+0080-U+009F (RFC 6530 §10.1, 6532 §3.2).
-     * @param bool              $applyNfcNormalization     Apply NFC Unicode normalization (RFC 6532 §3.1).
+     * @param bool              $rejectC1Controls          Reject C1 control chars U+0080-U+009F (RFC 6530 §10.1).
+     * @param bool              $applyNfcNormalization     Apply NFC Unicode normalization (RFC 6532 §3.1). Also accepts the invisible joiners U+200C and U+200D in an unquoted local part, as some scripts need them.
      * @param bool              $enforceLengthLimits       Enforce RFC 5321 §4.5.3.1 length limits.
      * @param bool              $includeDomainAscii        Emit punycode domain in output.
      * @param bool              $validateDisplayNamePhrase Enforce RFC 5322 §3.2.5 phrase syntax for unquoted display names (atext + WSP only).
-     * @param bool              $strictIdna                Apply full IDNA2008 conformance on U-label domains (CONTEXTJ/O, Bidi rule, STD3, nontransitional mapping).
+     * @param bool              $strictIdna                Apply full IDNA2008 conformance on U-label domains (CONTEXTJ, Bidi rule, STD3, nontransitional mapping).
      * @param bool              $allowObsRoute             Accept RFC 5322 §4.4 obs-route source-route prefix inside angle-addr (e.g. `<@host1,@host2:user@host3>`); the route is captured and the real addr-spec is used ("accept and discard" per spec).
      * @param bool              $trimSingleAddressWhitespace Trim line breaks around a single address too, not only spaces and tabs.
      * @param bool              $strictMultiWhitespace     In a list, do not absorb whitespace inside an address (`local @domain`).
@@ -53,6 +54,7 @@ class ParseOptions
      * @param ?\Closure         $localPartNormalizer       Optional callback `fn(string $localPart, string $domain): string` invoked after local-part validation succeeds. The returned string replaces `local_part_parsed` in the output (and is re-quoted if needed). Typical uses: Gmail dot-insensitivity, `+tag` plus-addressing.
      * @param bool              $allowNameWithoutAngleAddr Accept a display name with no angle-addr (`John j@x.com`). RFC 5322 §3.4 name-addr requires `<…>`.
      * @param bool              $separatorEndsDomainLiteral After an error in a list, let a separator inside `[…]` end the bad entry. RFC 5322 §3.4.1 makes it content, so it is off in every preset.
+     * @param bool              $allowTextAfterAddress     Let parseSingle() ignore text after the address (`a@b.com text`). 3.x did.
      */
     public function __construct(
         array $bannedChars = [],
@@ -84,6 +86,7 @@ class ParseOptions
         public readonly ?\Closure $localPartNormalizer = null,
         public readonly bool $allowNameWithoutAngleAddr = true,
         public readonly bool $separatorEndsDomainLiteral = false,
+        public readonly bool $allowTextAfterAddress = false,
     ) {
         // Build the character lookup maps once and assign to the readonly
         // properties (readonly forbids the incremental $this->x[$k] = ... writes).
@@ -183,7 +186,7 @@ class ParseOptions
     /**
      * RFC 5322 addr-spec — recommended default for new code.
      *
-     * ASCII only. A leading, trailing or doubled dot is rejected (§3.2.3 dot-atom; the
+     * ASCII only, except in names. A leading, trailing or doubled dot is rejected (§3.2.3 dot-atom; the
      * words of a §4.4 obs-local-part are not empty either). rfc2822() and
      * `->withAllowObsLocalPart(true)` accept them.
      */
@@ -389,6 +392,12 @@ class ParseOptions
         return $this->cloneWith(['separatorEndsDomainLiteral' => $value]);
     }
 
+    /** @psalm-api */
+    public function withAllowTextAfterAddress(bool $value): self
+    {
+        return $this->cloneWith(['allowTextAfterAddress' => $value]);
+    }
+
     /**
      * Supply a local-part normalizer callback, or `null` to clear any current one.
      *
@@ -454,6 +463,7 @@ class ParseOptions
                 : $this->localPartNormalizer,
             allowNameWithoutAngleAddr:  $get('allowNameWithoutAngleAddr', $this->allowNameWithoutAngleAddr),
             separatorEndsDomainLiteral: $get('separatorEndsDomainLiteral', $this->separatorEndsDomainLiteral),
+            allowTextAfterAddress:      $get('allowTextAfterAddress', $this->allowTextAfterAddress),
         );
     }
 

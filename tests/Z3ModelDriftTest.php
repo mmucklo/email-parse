@@ -27,7 +27,7 @@ class Z3ModelDriftTest extends TestCase
         $this->assertSame(array_map('strval', array_keys(self::TEXT)), str_split($tokens));
         $accepted = array_fill_keys($lines, true);
 
-        $parser = new Parse(null, ParseOptions::rfc5322());
+        $parser = new Parse(null, ParseOptions::rfc5322()->withAllowTextAfterAddress(true));
         $level = [''];
         $mismatches = [];
         for ($len = 1; $len <= (int) $max; ++$len) {

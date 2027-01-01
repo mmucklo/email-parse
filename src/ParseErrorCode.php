@@ -56,6 +56,9 @@ enum ParseErrorCode: string
     /** Parser accumulated partial state with no complete address to commit. */
     case IncompleteAddress = 'incomplete_address';
 
+    /** Text after the address in parseSingle() when `allowTextAfterAddress = false`. */
+    case TextAfterAddress = 'text_after_address';
+
     /** Unrecoverable internal parser state (should not occur in practice). */
     case ParseError = 'parse_error';
 
@@ -167,10 +170,10 @@ enum ParseErrorCode: string
     /** Domain label exceeds configured octet limit (RFC 1035 §2.3.4). */
     case DomainLabelTooLong = 'domain_label_too_long';
 
-    /** Domain label contains characters outside [A-Za-z0-9-] (RFC 1035 §2.3.4). */
+    /** Domain label contains characters outside [A-Za-z0-9-] (RFC 1035 §2.3.1). */
     case DomainContainsInvalidChars = 'domain_contains_invalid_chars';
 
-    /** Domain label starts or ends with a hyphen (RFC 1035 §2.3.4). */
+    /** Domain label starts or ends with a hyphen (RFC 1035 §2.3.1). */
     case DomainLabelStartsOrEndsWithHyphen = 'domain_label_starts_or_ends_with_hyphen';
 
     /** IDNA punycode conversion failed via idn_to_ascii(). */
