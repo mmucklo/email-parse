@@ -7,9 +7,11 @@ Plans, not promises. [CHANGELOG.md](CHANGELOG.md) lists what was released.
 - **v3.0:** `LengthLimits` moved to readonly constructor promotion (getters/setters removed — see [UPGRADE.md](UPGRADE.md)). The `ParseOptions` setters (`setBannedChars`, `setSeparators`, `setUseWhitespaceAsSeparator`, `setLengthLimits`, `setMaxLocalPartLength`, `setMaxTotalLength`, `setMaxDomainLabelLength`) are marked `@deprecated` and still functional; removal is targeted for v4.0.
 - **v3.9:** `protected Parse::validateLocalPart(array $emailAddress)` marked `@deprecated`. Still functional and still a live extension point (subclass overrides are invoked), but customizing validation via `ParseOptions` is the supported path; removal is targeted for v4.0 (see Planned below).
 - **v3.10:** runtime `E_USER_DEPRECATED` notices (`trigger_deprecation()`) for every deprecation. Newly deprecated: overriding `validateLocalPart()` / `validateDomainName()` / `parse()` (reported once per subclass; sealed or bypassed in 4.0), `validateDomainName()` itself (private in 4.0), and `parse()`, `getInstance()`, `setOptions()` (removal targeted for v5.0).
+- **v3.10:** accepting an international domain under `rfc5321()`, `rfc5322()` and `rfc2822()`; a trailing dot or a name without angle brackets under `rfc5321()`, `rfc5322()` and `rfc6531()`; `"a".b@example.com` under `rfc5321()` and `rfc6531()`; text after the address in `parseSingle()`. Accepted with a notice, rejected in v4.0. An option decides each: see [UPGRADE.md](UPGRADE.md#addresses-that-40-rejects).
 
 ## v4.0
 
+- Reject the addresses that 3.10 accepts with a notice, and remove `ParseOptions::isDeferred()`.
 - Remove the `ParseOptions` setters, and make every option a `readonly` property.
 - `parseSingle()`, `parseMultiple()` and `parseStream()` no longer call `parse()`.
 - Make `validateLocalPart()` and `validateDomainName()` private.

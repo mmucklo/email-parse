@@ -13,6 +13,9 @@ under `rfc5322()`, on tokens rather than bytes. Not covered: groups, batches (`p
 presets, and UTF-8. `bounded/` checks every input up to a fixed length, which
 is testing, not proof.
 
+In 3.10 the presets accept some input that 4.0 rejects, with a notice. The models describe the
+rules as 4.0 has them, so the drift tests, `bounded/` and `klee/dump.php` set those options.
+
 ## `tla/`: Rector setter rewrite ownership (TLA+)
 
 The 4.0 migration rule rewrites `$o->setX($v)` into `$o = $o->withX($v)`. That
@@ -105,7 +108,7 @@ literal. `grammar.py` holds RFC 5322 §3.4 `mailbox` twice: `must` without the
 obsolete forms, `may` with §4.4 obs-local-part and obs-domain. Two properties:
 
 - `sound`: whatever is accepted is in `may`. Text after whitespace that follows
-  the address is ignored, as `parseSingle()` does.
+  the address is ignored, as `parseSingle()` does with `allowTextAfterAddress`.
 - `complete`: everything in `must` is accepted.
 
 Both hold for inputs of any length: the model has finitely many states, and
