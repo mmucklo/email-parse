@@ -78,6 +78,12 @@ final class ParseErrorCode implements \JsonSerializable
         return self::instance('IncompleteAddress', 'incomplete_address');
     }
 
+    /** Text after the address in parseSingle() when `allowTextAfterAddress = false`. */
+    public static function TextAfterAddress(): self
+    {
+        return self::instance('TextAfterAddress', 'text_after_address');
+    }
+
     public static function ParseError(): self
     {
         return self::instance('ParseError', 'parse_error');
@@ -339,6 +345,7 @@ final class ParseErrorCode implements \JsonSerializable
             self::ControlCharInComment(),
             self::UnterminatedSquareBracket(),
             self::IncompleteAddress(),
+            self::TextAfterAddress(),
             self::ParseError(),
             self::ParserConfusion(),
             self::WhitespaceInAddress(),
