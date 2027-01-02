@@ -8,7 +8,8 @@ covers what counts as valid, and why.
 `parseSingle()`, `parseMultiple()` and `parseStream()` call the private `parseInternal()`, and so does the deprecated `parse()`.
 Every parse goes through the same steps:
 
-1. Split the input into characters, and create a `ParseContext` for this parse.
+1. With `lineBreakReplacement` set, `LineBreaks::replace()` patches the input. Then split it
+   into characters, and create a `ParseContext` for this parse.
 2. `parseCharacters()` reads them from left to right, and calls the handler of the
    current state. A handler can read ahead and returns the offset of the last
    character it used, so that a word is read in one call.

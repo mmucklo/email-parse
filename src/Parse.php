@@ -256,6 +256,10 @@ class Parse implements LoggerAwareInterface
      */
     private function parseInternal(string $emails, bool $multiple, string $encoding): array
     {
+        if ($this->options->lineBreakReplacement !== null) {
+            $emails = LineBreaks::replace($emails, $this->options->lineBreakReplacement, array_keys($this->options->separators), $multiple && $this->options->useWhitespaceAsSeparator);
+        }
+
         // A truncated UTF-8 sequence must not take the delimiter after it along, so
         // malformed input is split with every stray byte on its own.
         $malformed = in_array(strtoupper($encoding), ['UTF-8', 'UTF8'], true) && !mb_check_encoding($emails, 'UTF-8');

@@ -1180,6 +1180,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
                 'separatorEndsDomainLiteral' => false,
                 'allowObsRoute' => false,
                 'allowTextAfterAddress' => false,
+                'lineBreakReplacement' => null,
             ]],
             'rfc6531' => [ParseOptions::rfc6531(), [
                 'allowUtf8LocalPart' => true,
@@ -1202,6 +1203,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
                 'separatorEndsDomainLiteral' => false,
                 'allowObsRoute' => false,
                 'allowTextAfterAddress' => false,
+                'lineBreakReplacement' => null,
             ]],
             'rfc5322' => [ParseOptions::rfc5322(), [
                 'allowUtf8LocalPart' => false,
@@ -1224,6 +1226,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
                 'separatorEndsDomainLiteral' => false,
                 'allowObsRoute' => true,
                 'allowTextAfterAddress' => false,
+                'lineBreakReplacement' => null,
             ]],
             'rfc2822' => [ParseOptions::rfc2822(), [
                 'allowUtf8LocalPart' => false,
@@ -1246,6 +1249,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
                 'separatorEndsDomainLiteral' => false,
                 'allowObsRoute' => true,
                 'allowTextAfterAddress' => false,
+                'lineBreakReplacement' => null,
             ]],
         ];
 
