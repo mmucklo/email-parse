@@ -45,6 +45,24 @@ final class ParseContext
     public $allowedWhitespace = [];
 
     /**
+     * @var string
+     * $chars with one byte each, 0x80 for any longer one, so that string functions can search by offset.
+     */
+    public $ascii = '';
+
+    /**
+     * @var string|null
+     * Separators and banned characters that Parse::ADDR_SPEC would read over; null until asked.
+     */
+    public $addr_spec_stops;
+
+    /**
+     * @var bool
+     * Whether the input is not valid UTF-8, so that each character must be checked.
+     */
+    public $malformed = false;
+
+    /**
      * @var bool
      * Whether CRLF before WSP is a fold (RFC 5322 §2.2.3): CR and LF are whitespace in the options.
      */
