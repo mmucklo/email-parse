@@ -743,7 +743,7 @@ class Parse implements LoggerAwareInterface
             $this->handleAddressSeparator($ctx, $i);
         } elseif (isset(self::ATEXT[$curChar])) {
             return $this->handleAddressAtext($ctx, $curChar, $i);
-        } elseif ($this->isWhitespace($ctx, $curChar, $i)) {
+        } elseif (isset($ctx->allowedWhitespace[$curChar]) || (("\r" === $curChar || "\n" === $curChar) && $this->isFold($ctx, $i))) {
             $this->handleAddressWhitespace($ctx, $curChar, $i);
         } elseif ('.' === $curChar) {
             $this->handleAddressDot($ctx, $prevChar);
@@ -1606,12 +1606,21 @@ class Parse implements LoggerAwareInterface
         if (!$escaped && ("\r" === $curChar || "\n" === $curChar) && $this->isFold($ctx, $i)) {
             return $i; // Folding is not content (RFC 5322 §2.2.3, §3.2.4).
         }
-        if ($this->isRejectedControl($ctx, $curChar)) {
+        if (isset(self::C0_CONTROLS[$curChar]) && $this->isRejectedControl($ctx, $curChar)) {
             $ctx->fail('Control character in quoted string', Err::InvalidCharInQuotedString);
 
             return $i;
         }
-        $ctx->quoteTemp .= $curChar;
+        // Plain text runs to the next special character in one step.
+        $text = '';
+        if (!$ctx->quoteEscaped) {
+            while (isset(self::ATEXT[$next = $ctx->chars[$i + 1] ?? '']) || ' ' === $next) {
+                $text .= $next;
+                ++$i;
+            }
+        }
+        $ctx->originalAddress .= $text;
+        $ctx->quoteTemp .= $curChar . $text;
 
         return $i;
     }
