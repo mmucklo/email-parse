@@ -43,6 +43,15 @@ final class ParseContext
     /** Whether CRLF before WSP is a fold (RFC 5322 §2.2.3): CR and LF are whitespace in the options. */
     public bool $allowFolding = false;
 
+    /** $chars with one byte each, 0x80 for any longer one, so that string functions can search by offset. */
+    public string $ascii = '';
+
+    /** Separators and banned characters that Parse::ADDR_SPEC would read over; null until asked. */
+    public ?string $addr_spec_stops = null;
+
+    /** Whether the input is not valid UTF-8, so that each character must be checked. */
+    public bool $malformed = false;
+
     /** Configuration this parse runs with. */
     public ParseOptions $options;
 

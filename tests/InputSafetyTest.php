@@ -111,6 +111,42 @@ class InputSafetyTest extends TestCase
         $this->assertLessThan(20.0, microtime(true) - $start);
     }
 
+    /** A whole local@domain is read in one step, unless a separator or banned character is in it. */
+    public function testReadingAnAddressInOneStepChangesNothing(): void
+    {
+        $tokens = ['a', 'john.doe', '.', '..', '@', '@b.com', '@b-.com', 'a@b.com', 'x@y.co.uk', ' ', ',', '<', '>', '"', '"a b"', '(c)', '\\', '/', "\r\n ", "\n", "\u{e9}", "\xE9", '[8.8.8.8]', 'J D'];
+        mt_srand(1);
+        $read = 0;
+        foreach ([new ParseOptions(), ParseOptions::rfc5322(), ParseOptions::rfc6531()] as $o) {
+            $atOnce = new Parse(null, $o);
+            $stepwise = new Parse(null, $o->withBannedChars(['@'])); // no effect but to prevent that
+            for ($i = 0; $i < 1500; ++$i) {
+                $input = '';
+                for ($n = mt_rand(1, 8); $n > 0; --$n) {
+                    $input .= $tokens[mt_rand(0, count($tokens) - 1)];
+                }
+                $this->assertSame($stepwise->parseMultiple($input)->toArray(), $atOnce->parseMultiple($input)->toArray(), bin2hex($input));
+                $single = $atOnce->parseSingle($input);
+                $this->assertSame($stepwise->parseSingle($input)->toArray(), $single->toArray(), bin2hex($input));
+                $read += $single->invalid ? 0 : 1;
+            }
+        }
+        $this->assertTrue($read > 50);
+    }
+
+    /** Offsets count characters, which take several bytes in some encodings. */
+    public function testOffsetsInOtherEncodings(): void
+    {
+        $list = '"J\u{f6}rg, M" <j@b.com>, c@d.com';
+        foreach (['UTF-16LE', 'ISO-8859-1', 'SJIS'] as $encoding) {
+            $input = (string) mb_convert_encoding('SJIS' === $encoding ? 'a@b.com, c@d.com' : $list, $encoding, 'UTF-8');
+            $expected = (new Parse(null, (new ParseOptions())->withBannedChars(['@'])))->parseMultiple($input, $encoding)->toArray();
+            $this->assertSame($expected, (new Parse())->parseMultiple($input, $encoding)->toArray(), $encoding);
+        }
+        // PHP returns this '@' as the five bytes `+AEA-`, though the input has one byte per character.
+        $this->assertTrue((new Parse())->parseSingle('a@b.com', 'UTF-7')->invalid);
+    }
+
     public function testInvisibleJoiners(): void
     {
         foreach (["a\u{200d}b", "a\u{200c}b", "\u{915}\u{94d}\u{200d}\u{937}"] as $local) {
