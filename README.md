@@ -189,6 +189,7 @@ $parser = new Parse(null, $options);
 | `allowNameWithoutAngleAddr` | `true` | Accept a display name with no angle brackets (`John j@example.com`); RFC 5322 §3.4 requires `<…>`. `false` in `rfc5321()`, `rfc5322()` and `rfc6531()`, enforced from 4.0 |
 | `separatorEndsDomainLiteral` | `false` | When a list entry is already invalid, let a separator inside `[…]` end it. RFC 5322 §3.4.1 makes it part of the literal, so by default `a@b@[1,x@y.com,2]` is one invalid entry; with `true`, `x@y.com` is returned (v3.10+) |
 | `allowTextAfterAddress` | `false` | Let `parseSingle()` ignore text after the address (`a@example.com text`); enforced from 4.0, until then ignored with a notice |
+| `lineBreakReplacement` | `null` | Patch accidental line breaks: `' '` if they are between words, `''` if they are inside one (`user@exam\nple.com`). See the [cookbook](docs/cookbook.md#patch-accidental-line-breaks) (v3.10+) |
 | `trimSingleAddressWhitespace` | `false` | Let `parseSingle()` trim line breaks around the address, not only spaces and tabs |
 | `strictMultiWhitespace` | `false` | In a list, do not accept whitespace inside an address (`local @example.com`) |
 | `strictIdna` | `false` | Apply full IDNA2008 conformance on U-label domains (RFC 5891/5892/5893) |

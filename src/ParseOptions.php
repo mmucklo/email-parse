@@ -175,6 +175,14 @@ class ParseOptions
      * @readonly
      */
     public $allowTextAfterAddress;
+
+    /**
+     * What an accidental line break becomes: ' ', '', or null to refuse it.
+     *
+     * @var string|null
+     * @readonly
+     */
+    public $lineBreakReplacement;
     /** @var array<string, true> Rules that only raise a notice until 4.0, see isDeferred(). */
     private $deferred = [];
 
@@ -211,6 +219,7 @@ class ParseOptions
      * @param bool              $allowNameWithoutAngleAddr Accept a display name with no angle-addr (`John j@x.com`). RFC 5322 §3.4 name-addr requires `<…>`.
      * @param bool              $separatorEndsDomainLiteral After an error in a list, let a separator inside `[…]` end the bad entry. RFC 5322 §3.4.1 makes it content, so it is off in every preset.
      * @param bool|null         $allowTextAfterAddress     Let parseSingle() ignore text after the address (`a@b.com text`). When null, it does so with a deprecation notice; 4.0 rejects the text.
+     * @param string|null       $lineBreakReplacement      What an accidental line break becomes: `' '` if it is between words, `''` if it is inside one (`user@exam\nple.com`). Null refuses it, except where whitespace separates addresses.
      */
     public function __construct(
         array $bannedChars = [],
@@ -242,8 +251,13 @@ class ParseOptions
         ?\Closure $localPartNormalizer = null,
         bool $allowNameWithoutAngleAddr = true,
         bool $separatorEndsDomainLiteral = false,
-        ?bool $allowTextAfterAddress = null
+        ?bool $allowTextAfterAddress = null,
+        ?string $lineBreakReplacement = null
     ) {
+        if (!in_array($lineBreakReplacement, [null, '', ' '], true)) {
+            throw new \InvalidArgumentException("The line break replacement must be null, '' or ' '.");
+        }
+        $this->lineBreakReplacement = $lineBreakReplacement;
         $this->allowUtf8LocalPart = $allowUtf8LocalPart;
         $this->allowObsLocalPart = $allowObsLocalPart ?? false;
         $this->allowTextAfterAddress = $allowTextAfterAddress ?? false;
@@ -602,6 +616,17 @@ class ParseOptions
     }
 
     /**
+     * Patch accidental line breaks: `' '` puts a space there, `''` joins the text.
+     * `''` does not join a line to an address that looks complete.
+     *
+     * @psalm-api
+     */
+    public function withLineBreakReplacement(?string $value): self
+    {
+        return $this->cloneWith(['lineBreakReplacement' => $value]);
+    }
+
+    /**
      * Supply a local-part normalizer callback, or `null` to clear any current one.
      *
      * The callback is invoked after local-part validation succeeds with
@@ -669,7 +694,10 @@ class ParseOptions
                 : $this->localPartNormalizer,
             $get('allowNameWithoutAngleAddr', $this->allowNameWithoutAngleAddr),
             $get('separatorEndsDomainLiteral', $this->separatorEndsDomainLiteral),
-            $get('allowTextAfterAddress', $this->allowTextAfterAddress)
+            $get('allowTextAfterAddress', $this->allowTextAfterAddress),
+            array_key_exists('lineBreakReplacement', $overrides)
+                ? $overrides['lineBreakReplacement']
+                : $this->lineBreakReplacement
         );
         $copy->deferred = array_diff_key($this->deferred, $overrides);
 

@@ -11,6 +11,7 @@ Practical recipes for `mmucklo/email-parse`. Every snippet is self-contained —
 - [Canonical form and round-tripping](#canonical-form-and-round-tripping)
 - [Normalize the local part (Gmail dots, `+tag`)](#normalize-the-local-part-gmail-dots-tag)
 - [Detect look-alike (homograph) domains](#detect-look-alike-homograph-domains)
+- [Patch accidental line breaks](#patch-accidental-line-breaks)
 - [Custom separators and banned characters](#custom-separators-and-banned-characters)
 - [Reuse a configured parser](#reuse-a-configured-parser)
 - [The legacy array API](#the-legacy-array-api)
@@ -177,6 +178,40 @@ $r->domainIsSuspicious;  // true  — flag it in your own policy layer
 $parser->parseSingle('user@apple.com')->domainIsSuspicious; // false
 $parser->parseSingle('user@почта.рф')->domainIsSuspicious;  // false (single-script, legit)
 ```
+
+## Patch accidental line breaks
+
+A line break that is not a fold (RFC 5322 §2.2.3) is refused, because in a mail header it starts a new line. If yours are accidental, say what to do with them:
+
+```php
+$options = ParseOptions::rfc5322();
+
+// Between words: a wrapped name, or a newline left by fgets().
+$parser = new Parse(null, $options->withLineBreakReplacement(' '));
+$parser->parseSingle("Jo\nhn <a@b.com>")->name;                // 'Jo hn'
+$parser->parseSingle("a@b.com\n")->simpleAddress;             // 'a@b.com'
+
+// Inside words: text that was cut at a fixed width.
+$parser = new Parse(null, $options->withLineBreakReplacement(''));
+$parser->parseSingle("user@exam\nple.com")->simpleAddress;    // 'user@example.com'
+$parser->parseSingle("a@b.com\nmx")->invalid;                 // true
+```
+
+`''` joins a line to an address only if the address is unfinished there: its domain has no dot yet, or ends in one (`example.`). `a@b.com` may be complete, and joining `mx` would make it `a@b.commx`. So `user@mail.exam\nple.com` stays refused. An address without a dot looks unfinished: do not use `''` for addresses such as `root@localhost`.
+
+With `' '`, a line break inside an address leaves text after it, which is refused here without waiting for 4.0 unless you call `withAllowTextAfterAddress(true)`.
+
+In a list, a line break next to a comma is harmless, and any other one is accidental, if only the comma separates addresses:
+
+```php
+$list = "a@b.com,\nuser@exam\nple.com,\nc@d.com";
+$commas = $options->withUseWhitespaceAsSeparator(false)->withLineBreakReplacement('');
+count((new Parse(null, $commas))->parseMultiple($list)->emailAddresses);   // 3, with user@example.com
+```
+
+Where whitespace separates addresses too (the default), `' '` changes nothing, and `''` joins only the unfinished addresses. A cut one that looks complete (`user@mail.exam`) is returned as it is, so prefer commas.
+
+The result describes the patched input, `originalAddress` included.
 
 ## Custom separators and banned characters
 
