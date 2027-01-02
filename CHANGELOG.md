@@ -14,6 +14,7 @@ Bug fixes, and runtime notices for everything 4.0 removes or changes. **Some mal
 - `ParseOptions::$allowTextAfterAddress` and `withAllowTextAfterAddress()`: whether `parseSingle()` ignores text after the address.
 - `ParseErrorCode`: `NameWithoutAngleAddr`, `QuotedStringNotAllowed`, `DomainLiteralNotAllowed`, `Utf8NotAllowedInDomain`, `ObsLocalPartNotAllowed` (Warning); `UnmatchedClosingAngle` and `TextAfterAddress` (Critical).
 - For contributors: coverage-guided fuzzing (`composer fuzz`), and in `formal/` an exhaustive check of short inputs and models of the parser in Lean, Z3 and KLEE. See [formal/README.md](formal/README.md).
+- CI requires the tests to pass on PHP 8.6.
 
 ### Changed
 - **A line break in a quoted string or a comment is rejected** under every preset (`InvalidCharInQuotedString`, `ControlCharInComment`), and so is one in the text after an address (`WhitespaceInAddress`). `new ParseOptions()` and `rfc2822()` accepted it, and it could inject a header line. A fold (CRLF before a space or tab) is removed instead, in `parseSingle()` too.
