@@ -10,7 +10,6 @@ jobs:
   tests:
     name: Tests (PHP ${{ matrix.php-version }})
     runs-on: ubuntu-latest
-    continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
       matrix:
@@ -20,12 +19,7 @@ jobs:
           - '8.3'
           - '8.4'
           - '8.5'
-        experimental:
-          - false
-        # 8.6 may fail: PHPUnit 9.6 and other dev dependencies do not support it yet.
-        include:
-          - php-version: '8.6'
-            experimental: true
+          - '8.6'
 
     steps:
       - name: Checkout code
@@ -52,9 +46,13 @@ jobs:
           key: ${{ runner.os }}-composer-${{ matrix.php-version }}-${{ hashFiles('**/composer.lock') }}
           restore-keys: ${{ runner.os }}-composer-${{ matrix.php-version }}-
 
-      # Ignores only the upper bound on PHP, for 8.6.
+      # Psalm 6 has no release for PHP 8.6, and this job does not run it.
+      - name: Remove Psalm
+        if: matrix.php-version == '8.6'
+        run: composer remove --dev --no-update vimeo/psalm
+
       - name: Install dependencies
-        run: composer install --prefer-dist --no-progress ${{ matrix.experimental && '--ignore-platform-req=php+' || '' }}
+        run: composer install --prefer-dist --no-progress
 
       - name: Run test suite
         run: bin/phpunit
