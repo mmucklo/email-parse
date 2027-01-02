@@ -6,6 +6,8 @@ parameters:
     paths:
         - src
         - tests
+        - fuzz
+        - tools
     excludePaths:
         - vendor
     reportUnmatchedIgnoredErrors: false

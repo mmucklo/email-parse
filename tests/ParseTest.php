@@ -5,8 +5,11 @@ namespace Email\Tests;
 require_once __DIR__.'/../vendor/autoload.php';
 require_once __DIR__.'/../src/Parse.php';
 
+use Email\LengthLimits;
 use Email\Parse;
+use Email\ParseErrorCode;
 use Email\ParseOptions;
+use Psr\Log\AbstractLogger;
 
 class ParseTest extends \PHPUnit\Framework\TestCase
 {
@@ -89,7 +92,8 @@ class ParseTest extends \PHPUnit\Framework\TestCase
                         ->withAllowUtf8Domain(false);
                 }
 
-                return $options->withIncludeDomainAscii($includeDomainAscii);
+                return RulesOf40::apply($options->withIncludeDomainAscii($includeDomainAscii))
+                    ->withAllowTextAfterAddress($test['allow_text_after_address'] ?? false);
         }
 
         // For non-legacy modes, apply banned chars, separators, length limits.
@@ -102,7 +106,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
             $options = $options->withLengthLimits($lengthLimits);
         }
 
-        return $options;
+        return RulesOf40::apply($options)->withAllowTextAfterAddress($test['allow_text_after_address'] ?? false);
     }
 
     public function testParseEmailAddresses()
@@ -460,9 +464,19 @@ class ParseTest extends \PHPUnit\Framework\TestCase
      */
     public function testRejectTrailingDotOption(): void
     {
-        $this->assertFalse((new Parse(null, ParseOptions::rfc5322()))->parseSingle('test@iana.org.')->invalid);
-        $rej = new Parse(null, ParseOptions::rfc5322()->withRejectTrailingDot(true));
-        $this->assertSame(\Email\ParseErrorCode::TrailingDotNotAllowed, $rej->parseSingle('test@iana.org.')->invalidReasonCode);
+        // RFC 5321 §4.1.2 Domain and RFC 5322 dot-atom have no root-label dot: the
+        // RFC presets reject it from 4.0; opting out keeps the lenient strip.
+        foreach ([ParseOptions::rfc5321(), ParseOptions::rfc5322(), ParseOptions::rfc6531()] as $opts) {
+            $this->assertSame(
+                \Email\ParseErrorCode::TrailingDotNotAllowed,
+                (new Parse(null, RulesOf40::apply($opts)))->parseSingle('test@iana.org.')->invalidReasonCode,
+            );
+        }
+        $lenient = (new Parse(null, ParseOptions::rfc5322()->withRejectTrailingDot(false)))->parseSingle('test@iana.org.');
+        $this->assertFalse($lenient->invalid);
+        $this->assertSame('iana.org', $lenient->domain);
+        $this->assertFalse((new Parse(null, new ParseOptions()))->parseSingle('test@iana.org.')->invalid);
+        $this->assertFalse((new Parse(null, ParseOptions::rfc2822()))->parseSingle('test@iana.org.')->invalid);
     }
 
     /**
@@ -746,17 +760,12 @@ class ParseTest extends \PHPUnit\Framework\TestCase
      */
     public function testLocalPartNormalizationFailureIsReported(): void
     {
-        $opts = ParseOptions::rfc6531()->withRequireFqdn(false);
-        $parser = new Parse(null, $opts);
-        $loneByte = pack('C', 0x80);
-        $input = 'us'.$loneByte.'er@example.com';
-        $result = $parser->parseSingle($input);
+        $parser = new Parse(null, ParseOptions::rfc6531()->withRequireFqdn(false));
+        $this->assertSame(ParseErrorCode::InvalidUtf8Encoding, $parser->parseSingle("us\x80er@example.com")->invalidReasonCode);
 
-        if (mb_substr($loneByte, 0, 1, 'UTF-8') === $loneByte) {
-            $this->assertTrue($result->invalid);
-            $this->assertSame(\Email\ParseErrorCode::LocalPartCannotBeNormalized, $result->invalidReasonCode);
-        } else {
-            $this->assertSame($result->invalid, $parser->parseSingle($input)->invalid);
+        // Another declared encoding is not checked up front, so NFC meets the raw bytes.
+        foreach (["us\xE9r@example.com", "\"us\xE9r\"@example.com"] as $input) {
+            $this->assertSame(ParseErrorCode::LocalPartCannotBeNormalized, $parser->parseSingle($input, 'ISO-8859-1')->invalidReasonCode);
         }
     }
 
@@ -784,6 +793,9 @@ class ParseTest extends \PHPUnit\Framework\TestCase
             ['withIncludeDomainAscii',         true,  'includeDomainAscii'],
             ['withValidateDisplayNamePhrase',  true,  'validateDisplayNamePhrase'],
             ['withStrictIdna',                 true,  'strictIdna'],
+            ['withAllowNameWithoutAngleAddr',  false, 'allowNameWithoutAngleAddr'],
+            ['withAllowTextAfterAddress', true, 'allowTextAfterAddress'],
+            ['withSeparatorEndsDomainLiteral', true,  'separatorEndsDomainLiteral'],
             ['withUseWhitespaceAsSeparator',   false, null],
         ];
         foreach ($cases as [$method, $value, $property]) {
@@ -936,7 +948,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
         // Bare TLD with trailing dot stripped → single label → FqdnRequired
         $this->assertSame(
             \Email\ParseErrorCode::FqdnRequired,
-            $parser->parseSingle('user@example.')->invalidReasonCode,
+            (new Parse(null, $opts->withRejectTrailingDot(false)))->parseSingle('user@example.')->invalidReasonCode,
         );
 
         // Multi-label valid case
@@ -1157,7 +1169,11 @@ class ParseTest extends \PHPUnit\Framework\TestCase
                 'includeDomainAscii' => false,
                 'validateDisplayNamePhrase' => false,
                 'strictIdna' => false,
+                'allowNameWithoutAngleAddr' => false,
+                'separatorEndsDomainLiteral' => false,
                 'allowObsRoute' => false,
+                'allowTextAfterAddress' => false,
+                'lineBreakReplacement' => null,
             ]],
             'rfc6531' => [ParseOptions::rfc6531(), [
                 'allowUtf8LocalPart' => true,
@@ -1176,7 +1192,11 @@ class ParseTest extends \PHPUnit\Framework\TestCase
                 'includeDomainAscii' => true,
                 'validateDisplayNamePhrase' => false,
                 'strictIdna' => true,
+                'allowNameWithoutAngleAddr' => false,
+                'separatorEndsDomainLiteral' => false,
                 'allowObsRoute' => false,
+                'allowTextAfterAddress' => false,
+                'lineBreakReplacement' => null,
             ]],
             'rfc5322' => [ParseOptions::rfc5322(), [
                 'allowUtf8LocalPart' => false,
@@ -1195,7 +1215,11 @@ class ParseTest extends \PHPUnit\Framework\TestCase
                 'includeDomainAscii' => false,
                 'validateDisplayNamePhrase' => false,
                 'strictIdna' => false,
+                'allowNameWithoutAngleAddr' => false,
+                'separatorEndsDomainLiteral' => false,
                 'allowObsRoute' => true,
+                'allowTextAfterAddress' => false,
+                'lineBreakReplacement' => null,
             ]],
             'rfc2822' => [ParseOptions::rfc2822(), [
                 'allowUtf8LocalPart' => false,
@@ -1214,7 +1238,11 @@ class ParseTest extends \PHPUnit\Framework\TestCase
                 'includeDomainAscii' => false,
                 'validateDisplayNamePhrase' => false,
                 'strictIdna' => false,
+                'allowNameWithoutAngleAddr' => true,
+                'separatorEndsDomainLiteral' => false,
                 'allowObsRoute' => true,
+                'allowTextAfterAddress' => false,
+                'lineBreakReplacement' => null,
             ]],
         ];
 
@@ -1259,6 +1287,11 @@ class ParseTest extends \PHPUnit\Framework\TestCase
         // this mapping should fail the last assertion below.
         $warning = [
             \Email\ParseErrorCode::Utf8NotAllowedInLocalPart,
+            \Email\ParseErrorCode::Utf8NotAllowedInDomain,
+            \Email\ParseErrorCode::QuotedStringNotAllowed,
+            \Email\ParseErrorCode::ObsLocalPartNotAllowed,
+            \Email\ParseErrorCode::NameWithoutAngleAddr,
+            \Email\ParseErrorCode::DomainLiteralNotAllowed,
             \Email\ParseErrorCode::C0ControlInLocalPart,
             \Email\ParseErrorCode::C1ControlInLocalPart,
             \Email\ParseErrorCode::C1ControlInQuotedString,
@@ -1285,7 +1318,7 @@ class ParseTest extends \PHPUnit\Framework\TestCase
         }
 
         // Every Warning entry must be a real case (catches typos in the list above).
-        $this->assertCount(13, $warning);
+        $this->assertCount(18, $warning);
     }
 
     public function testParseStreamYieldsTypedObjects(): void
@@ -1754,5 +1787,1088 @@ class ParseTest extends \PHPUnit\Framework\TestCase
         $blocked = $parser->parseSingle('blocked@example.com');
         $this->assertTrue($blocked->invalid, 'subclass validateLocalPart() override was not honored');
         $this->assertSame('blocked local part', $blocked->invalidReason);
+    }
+
+    /**
+     * "0" is falsy in PHP; every accumulator must be tested against '' so a "0"
+     * local part, domain, quoted word or comment is not treated as absent.
+     */
+    public function testFalsyZeroComponents(): void
+    {
+        $p = new Parse(null, ParseOptions::rfc5322());
+        $this->assertSame('0@example.com', $p->parseSingle('0@example.com')->simpleAddress);
+        $this->assertSame('0', $p->parseSingle('"0"@example.com')->localPartParsed);
+        $this->assertSame(['0'], $p->parseSingle('a(0)@example.com')->comments);
+
+        $batch = $p->parseMultiple('a@example.com, 0');
+        $this->assertFalse($batch->success);
+        $this->assertCount(2, $batch->emailAddresses);
+
+        // Domain "0" no longer skips the FQDN gate.
+        $this->assertSame(
+            \Email\ParseErrorCode::FqdnRequired,
+            (new Parse(null, ParseOptions::rfc5321()))->parseSingle('a@0')->invalidReasonCode,
+        );
+    }
+
+    /**
+     * RFC 6532 §3.2: UTF-8 is atext, so canonical() leaves a UTF-8 local part
+     * unquoted. Quoting it added two octets, and a 64-octet local part then
+     * failed RFC 5321 §4.5.3.1.1 on re-parse (found by the fuzzing seeds).
+     */
+    public function testCanonicalKeepsUtf8LocalPartUnquoted(): void
+    {
+        $email = str_repeat('é', 32) . '@example.com';
+        foreach ([new ParseOptions(), ParseOptions::rfc6531()] as $opts) {
+            $parser = new Parse(null, $opts);
+            $parsed = $parser->parseSingle($email);
+            $this->assertFalse($parsed->invalid);
+            $this->assertSame($email, $parsed->canonical());
+            $this->assertFalse($parser->parseSingle($parsed->canonical())->invalid);
+        }
+        $this->assertSame('"é x"@example.com', (new Parse(null, ParseOptions::rfc6531()))->parseSingle('"é x"@example.com')->canonical());
+    }
+
+    /**
+     * canonical() must re-quote the decoded value: localPartParsed / nameParsed keep
+     * quoted-pairs escaped, and quoting the raw form names a different mailbox.
+     */
+    public function testCanonicalDecodesQuotedPairs(): void
+    {
+        $p = new Parse(null, ParseOptions::rfc5322());
+        $cases = [
+            '"a\"b"@example.com' => '"a\"b"@example.com',
+            '"a\\\\b"@example.com' => '"a\\\\b"@example.com',
+            '"a\bc"@example.com' => 'abc@example.com',
+            '"J \"Q\" P" <a@example.com>' => '"J \"Q\" P" <a@example.com>',
+            // A bare backslash in a phrase is literal, so it is escaped, not decoded.
+            '\ <a@example.com>' => '"\\\\" <a@example.com>',
+        ];
+        foreach ($cases as $in => $want) {
+            $c = $p->parseSingle($in)->canonical();
+            $this->assertSame($want, $c, $in);
+            $this->assertSame($c, $p->parseSingle($c)->canonical(), "canonical() is idempotent for {$in}");
+        }
+    }
+
+    /** An atom directly before a quoted word: a phrase in a display name, an error in a local part. */
+    public function testAtomBeforeQuotedWord(): void
+    {
+        $p = new Parse(null, ParseOptions::rfc5322());
+        $this->assertSame('Joe', $p->parseSingle('J"oe" <a@example.com>')->nameParsed);
+        foreach (['a""@example.com', 'a"b"@example.com', '<a"b"@example.com>'] as $in) {
+            $this->assertSame(\Email\ParseErrorCode::MisplacedQuote, $p->parseSingle($in)->invalidReasonCode, $in);
+        }
+    }
+
+    /** RFC 5322 §3.4 angle-addr must close; whitespace before '>' is CFWS, not an address end. */
+    public function testAngleAddrTermination(): void
+    {
+        $p = new Parse(null, ParseOptions::rfc5322());
+        $this->assertSame(\Email\ParseErrorCode::IncompleteAddress, $p->parseSingle('<a@example.com')->invalidReasonCode);
+        $this->assertSame('a@example.com', $p->parseSingle('<a@example.com  >')->simpleAddress);
+        $this->assertSame(\Email\ParseErrorCode::MultipleOpeningAngle, $p->parseSingle('a@[8.8.8.8]<b@example.com>')->invalidReasonCode);
+
+        // The normalizer runs only for addresses that survive validation.
+        $calls = 0;
+        $n = new Parse(null, ParseOptions::rfc5322()->withLocalPartNormalizer(function (string $l) use (&$calls): string {
+            ++$calls;
+
+            return $l;
+        }));
+        $n->parseSingle('<a@example.com');
+        $this->assertSame(0, $calls);
+    }
+
+    /** Non-strict IDNA is nontransitional, so native intl and the polyfill encode deviations alike. */
+    public function testIdnaNontransitionalWithoutStrictIdna(): void
+    {
+        $p = new Parse(null, ParseOptions::rfc5322()->withAllowUtf8Domain(true)->withIncludeDomainAscii(true));
+        $this->assertSame('xn--strae-oqa.de', $p->parseSingle('user@straße.de')->domainAscii);
+    }
+
+    /** @return list<string> E_USER_DEPRECATED messages raised while running $fn */
+    private function captureDeprecations(callable $fn): array
+    {
+        $seen = [];
+        set_error_handler(static function (int $no, string $msg) use (&$seen): bool {
+            $seen[] = $msg;
+
+            return true;
+        }, E_USER_DEPRECATED);
+
+        try {
+            $fn();
+        } finally {
+            restore_error_handler();
+        }
+
+        return $seen;
+    }
+
+    /** The typed API routes through parse() internally but must not raise its notice. */
+    public function testTypedMethodsRaiseNoDeprecation(): void
+    {
+        $p = new Parse(null, ParseOptions::rfc5322());
+        $this->assertSame([], $this->captureDeprecations(static function () use ($p): void {
+            $p->parseSingle('a@example.com');
+            $p->parseMultiple('a@example.com, b@example.com');
+            iterator_to_array($p->parseStream(['a@example.com']));
+        }));
+    }
+
+    public function testDeprecatedEntryPointsNotify(): void
+    {
+        $p = new Parse(null, ParseOptions::rfc5322());
+        $calls = [
+            'Parse::parse()' => static fn () => $p->parse('a@example.com'),
+            'Parse::getInstance()' => static fn () => Parse::getInstance(),
+            'Parse::setOptions()' => static fn () => $p->setOptions(ParseOptions::rfc5322()),
+            'ParseOptions::setBannedChars()' => static fn () => (new ParseOptions())->setBannedChars(['%']),
+            'ParseOptions::setSeparators()' => static fn () => (new ParseOptions())->setSeparators([',']),
+            'ParseOptions::setUseWhitespaceAsSeparator()' => static fn () => (new ParseOptions())->setUseWhitespaceAsSeparator(false),
+            'ParseOptions::setLengthLimits()' => static fn () => (new ParseOptions())->setLengthLimits(\Email\LengthLimits::createDefault()),
+            'ParseOptions::setMaxLocalPartLength()' => static fn () => (new ParseOptions())->setMaxLocalPartLength(64),
+            'ParseOptions::setMaxTotalLength()' => static fn () => (new ParseOptions())->setMaxTotalLength(254),
+            'ParseOptions::setMaxDomainLabelLength()' => static fn () => (new ParseOptions())->setMaxDomainLabelLength(63),
+        ];
+        foreach ($calls as $name => $call) {
+            $seen = $this->captureDeprecations($call);
+            $this->assertCount(1, $seen, $name);
+            $this->assertStringContainsString($name . ' is deprecated', $seen[0]);
+        }
+    }
+
+    /** Overrides that 4.0 stops honoring are reported once per subclass, at construction. */
+    public function testSealedOverridesReportedOncePerSubclass(): void
+    {
+        $make = static fn () => new class () extends Parse {
+            protected function validateDomainName(string $domain): array
+            {
+                return parent::validateDomainName($domain);
+            }
+
+            /** @return array<string, mixed> */
+            public function parse(string $emails, bool $multiple = true, string $encoding = 'UTF-8'): array
+            {
+                return parent::parse($emails, $multiple, $encoding);
+            }
+        };
+        $first = $this->captureDeprecations($make);
+        $this->assertCount(2, $first);
+        $this->assertStringContainsString('::parse() is deprecated', $first[0]);
+        $this->assertStringContainsString('::validateDomainName() is deprecated', $first[1]);
+        $this->assertStringNotContainsString("\0", $first[0]);
+        $this->assertSame([], $this->captureDeprecations($make));
+
+        // A plain subclass with no such override stays silent.
+        $this->assertSame([], $this->captureDeprecations(static fn () => new class () extends Parse {}));
+    }
+
+    /** The typed-call depth unwinds after each call, including one that throws. */
+    public function testTypedDepthUnwindsSoDirectParseStillNotifies(): void
+    {
+        $p = new Parse(null, ParseOptions::rfc5322());
+        $p->parseSingle('a@example.com');
+        $this->assertCount(1, $this->captureDeprecations(static fn () => $p->parse('a@example.com')));
+
+        $throwing = null;
+        $this->captureDeprecations(static function () use (&$throwing): void {
+            $throwing = new class () extends Parse {
+                public bool $fail = true;
+
+                /** @return array<string, mixed> */
+                public function parse(string $emails, bool $multiple = true, string $encoding = 'UTF-8'): array
+                {
+                    if ($this->fail) {
+                        $this->fail = false;
+
+                        throw new \RuntimeException('boom');
+                    }
+
+                    return parent::parse($emails, $multiple, $encoding);
+                }
+            };
+        });
+
+        $this->assertNotNull($throwing);
+
+        try {
+            $throwing->parseSingle('a@example.com');
+            $this->fail('expected exception');
+        } catch (\RuntimeException) {
+        }
+        $this->assertCount(1, $this->captureDeprecations(static fn () => $throwing->parse('a@example.com')));
+    }
+
+    /** new Parse() with no options bans '%' and '!'; an explicit legacy ParseOptions does not. */
+    public function testDefaultParserBansPercentAndBang(): void
+    {
+        foreach (['a%b@example.com', 'a!b@example.com'] as $in) {
+            $r = (new Parse())->parseSingle($in);
+            $this->assertTrue($r->invalid, $in);
+            $this->assertSame(ParseErrorCode::CharacterNotAllowed, $r->invalidReasonCode, $in);
+        }
+        $this->assertFalse((new Parse(null, new ParseOptions()))->parseSingle('a%b@example.com')->invalid);
+    }
+
+    /** parse() defaults to $multiple = true and returns the multi-address shape. */
+    public function testParseDefaultsToMultiple(): void
+    {
+        $p = new Parse(null, ParseOptions::rfc5322());
+        $result = [];
+        $this->captureDeprecations(static function () use ($p, &$result): void {
+            $result = $p->parse('a@example.com b@example.com');
+        });
+        $this->assertTrue($result['success']);
+        $this->assertCount(2, $result['email_addresses']);
+    }
+
+    public function testWithUseWhitespaceAsSeparatorAppliesValue(): void
+    {
+        $off = (new ParseOptions())->withUseWhitespaceAsSeparator(false);
+        $this->assertFalse($off->getUseWhitespaceAsSeparator());
+        $this->assertTrue($off->withUseWhitespaceAsSeparator(true)->getUseWhitespaceAsSeparator());
+
+        $r = (new Parse(null, $off))->parseMultiple('a@example.com b@example.com');
+        $this->assertFalse($r->success);
+        $this->assertCount(1, $r->emailAddresses);
+    }
+
+    /** RFC 5321 §4.5.3.1.2: a domain may be 255 octets, not 256. */
+    public function testDomainLengthBoundary(): void
+    {
+        $l = str_repeat('a', 63);
+        $d255 = "$l.$l.$l." . str_repeat('b', 61) . '.c';
+        $this->assertSame(255, strlen($d255));
+        $p = new Parse(null, ParseOptions::rfc5322()->withLengthLimits(new LengthLimits(64, 1000, 63)));
+        $this->assertFalse($p->parseSingle("a@$d255")->invalid);
+        $r = $p->parseSingle("a@x$d255");
+        $this->assertSame(ParseErrorCode::DomainTooLong, $r->invalidReasonCode);
+    }
+
+    /** toJson() adds no flags by default and substitutes bytes that are not UTF-8. */
+    public function testToJsonDefaultsAndMalformedUtf8(): void
+    {
+        $p = new Parse(null, new ParseOptions());
+        $addr = $p->parseSingle('<x> a@example.com');
+        $this->assertStringContainsString('"original_address":"<x> a@example.com"', $addr->toJson());
+        $this->assertStringNotContainsString("\n", $addr->toJson());
+        $this->assertStringContainsString('"success":false', $p->parseMultiple('<x>')->toJson());
+
+        $this->assertStringContainsString("\"original_address\":\"\u{fffd}@example.com\"", $p->parseSingle("\xff@example.com")->toJson());
+        $this->assertStringContainsString("\"original_address\":\"\u{fffd}@example.com\"", $p->parseMultiple("\xff@example.com")->toJson());
+    }
+
+    /** Invalid addresses are reported to the PSR-3 logger at debug level. */
+    public function testInvalidAddressIsLogged(): void
+    {
+        $logger = new class () extends AbstractLogger {
+            /** @var list<array{mixed, string}> */
+            public array $records = [];
+
+            public function log($level, \Stringable|string $message, array $context = []): void
+            {
+                $this->records[] = [$level, (string) $message];
+            }
+        };
+        (new Parse($logger, ParseOptions::rfc5322()))->parseSingle('a@@example.com');
+        $this->assertNotEmpty($logger->records);
+        $this->assertSame('debug', $logger->records[0][0]);
+        $this->assertStringContainsString('invalid', $logger->records[0][1]);
+    }
+
+    /**
+     * @return array<string, array{string, ParseOptions, ?ParseErrorCode}>
+     */
+    public static function gatingRulesProvider(): array
+    {
+        return [
+            'quoted, allowed' => ['"a b"@example.com', ParseOptions::rfc5322(), null],
+            'quoted, disallowed' => ['"a b"@example.com', ParseOptions::rfc5322()->withAllowQuotedString(false), ParseErrorCode::QuotedStringNotAllowed],
+            'quoted obs word, disallowed' => ['"a".b@example.com', (new ParseOptions())->withAllowQuotedString(false), ParseErrorCode::QuotedStringNotAllowed],
+            'unquoted, quoted disallowed' => ['a.b@example.com', ParseOptions::rfc5322()->withAllowQuotedString(false), null],
+            'literal, allowed' => ['a@[8.8.8.8]', ParseOptions::rfc5322(), null],
+            'literal, disallowed' => ['a@[8.8.8.8]', ParseOptions::rfc5322()->withAllowDomainLiteral(false), ParseErrorCode::DomainLiteralNotAllowed],
+            'IPv6 literal, disallowed' => ['a@[IPv6:2606:4700::1]', ParseOptions::rfc5322()->withAllowDomainLiteral(false), ParseErrorCode::DomainLiteralNotAllowed],
+            'bare dotted quad, disallowed' => ['a@8.8.8.8', ParseOptions::rfc5322()->withAllowDomainLiteral(false), ParseErrorCode::DomainLiteralNotAllowed],
+            'U-label, rfc6531' => ['a@münchen.de', ParseOptions::rfc6531(), null],
+            'U-label, legacy' => ['a@münchen.de', new ParseOptions(), null],
+            'U-label, rfc5321' => ['a@münchen.de', RulesOf40::apply(ParseOptions::rfc5321()), ParseErrorCode::Utf8NotAllowedInDomain],
+            'U-label, rfc5322' => ['a@münchen.de', RulesOf40::apply(ParseOptions::rfc5322()), ParseErrorCode::Utf8NotAllowedInDomain],
+            'U-label, rfc2822' => ['a@münchen.de', RulesOf40::apply(ParseOptions::rfc2822()), ParseErrorCode::Utf8NotAllowedInDomain],
+            'A-label, rfc5322' => ['a@xn--mnchen-3ya.de', ParseOptions::rfc5322(), null],
+            'U-label, rfc6531 disallowed' => ['a@münchen.de', ParseOptions::rfc6531()->withAllowUtf8Domain(false), ParseErrorCode::Utf8NotAllowedInDomain],
+        ];
+    }
+
+    /**
+     * allowQuotedString, allowDomainLiteral and allowUtf8Domain are enforced.
+     *
+     * @dataProvider gatingRulesProvider
+     */
+    public function testGatingRulesAreEnforced(string $input, ParseOptions $options, ?ParseErrorCode $expected): void
+    {
+        $r = (new Parse(null, $options))->parseSingle($input);
+        $this->assertSame($expected !== null, $r->invalid, $input);
+        $this->assertSame($expected, $r->invalidReasonCode, $input);
+    }
+
+    /**
+     * @return iterable<string, array{string, ParseOptions, ?ParseErrorCode}>
+     */
+    public static function mixedWordsAndStrayAngleProvider(): iterable
+    {
+        $mixed = ['"a".b@a.co', 'b."a"@a.co', '"a"."b"@a.co', '<"a".b@a.co>', 'J <a."b"@a.co>'];
+        // RFC 5321 §4.1.2: a Quoted-string is the whole Local-part.
+        foreach (['rfc5321' => ParseOptions::rfc5321(), 'rfc6531' => ParseOptions::rfc6531()] as $name => $o) {
+            foreach ($mixed as $in) {
+                yield "{$name} rejects {$in}" => [$in, RulesOf40::apply($o), ParseErrorCode::ObsLocalPartNotAllowed];
+            }
+            yield "{$name} with obs-local-part accepts mixed words" => ['"a".b@a.co', $o->withAllowObsLocalPart(true), null];
+            yield "{$name} accepts a whole quoted local part" => ['"a.b"@a.co', $o, null];
+            yield "{$name} accepts a quoted display name" => ['"J. Doe" <a@a.co>', $o, null];
+        }
+        // RFC 5322 §3.4.1 obs-local-part word *("." word) stays valid.
+        foreach (['rfc5322' => ParseOptions::rfc5322(), 'rfc2822' => ParseOptions::rfc2822(), 'legacy' => new ParseOptions()] as $name => $o) {
+            foreach ($mixed as $in) {
+                yield "{$name} accepts {$in}" => [$in, $o, null];
+            }
+        }
+        // RFC 5322 §3.4: '>' only closes an angle-addr, on every preset.
+        $all = ['legacy' => new ParseOptions(), 'rfc5321' => ParseOptions::rfc5321(), 'rfc5322' => ParseOptions::rfc5322(),
+            'rfc6531' => ParseOptions::rfc6531(), 'rfc2822' => ParseOptions::rfc2822()];
+        foreach ($all as $name => $o) {
+            foreach (['a@b.co>', 'a@b.co>>', 'a@[1.1.1.1]>', 'a>@b.co', '<a@b.co>>'] as $in) {
+                yield "{$name} rejects {$in}" => [$in, $o, ParseErrorCode::UnmatchedClosingAngle];
+            }
+            yield "{$name} accepts <a@b.co>" => ['<a@b.co>', $o, null];
+            yield "{$name} accepts J <a@b.co>" => ['J <a@b.co>', $o, null];
+        }
+    }
+
+    /**
+     * @dataProvider mixedWordsAndStrayAngleProvider
+     */
+    public function testMixedWordsAndStrayAngle(string $input, ParseOptions $options, ?ParseErrorCode $expected): void
+    {
+        $r = (new Parse(null, $options))->parseSingle($input);
+        $this->assertSame($expected !== null, $r->invalid, $input);
+        $this->assertSame($expected, $r->invalidReasonCode, $input);
+    }
+
+    public function testStrayAngleAfterWhitespaceIsItsOwnInvalidAddress(): void
+    {
+        $r = (new Parse(null, ParseOptions::rfc5322()))->parseMultiple('a@b.co >');
+        $this->assertCount(2, $r->emailAddresses);
+        $this->assertFalse($r->emailAddresses[0]->invalid);
+        $this->assertSame(ParseErrorCode::UnmatchedClosingAngle, $r->emailAddresses[1]->invalidReasonCode);
+    }
+
+    /**
+     * @return iterable<string, array{string, ParseOptions, bool}>
+     */
+    public static function nameWithoutAngleAddrProvider(): iterable
+    {
+        $bare = ['J x@a.co', 'J D x@a.co', '"J" x@a.co', '"" x@a.co', '""(c) x@a.co', 'J (c) x@a.co', 'J "x" @a.co'];
+        // RFC 5322 §3.4: mailbox = name-addr / addr-spec.
+        foreach (['rfc5321' => ParseOptions::rfc5321(), 'rfc6531' => ParseOptions::rfc6531(), 'rfc5322' => ParseOptions::rfc5322()] as $name => $o) {
+            foreach ($bare as $in) {
+                yield "{$name} rejects {$in}" => [$in, RulesOf40::apply($o), true];
+            }
+            foreach (['x@a.co', ' x@a.co', '(c) x@a.co', 'x@a.co (c)', 'x @a.co', '"x" @a.co', '<x@a.co>', 'J <x@a.co>', '"J" <x@a.co>', '"" <x@a.co>'] as $in) {
+                yield "{$name} accepts {$in}" => [$in, $o, false];
+            }
+            yield "{$name} with the option on" => ['J x@a.co', $o->withAllowNameWithoutAngleAddr(true), false];
+        }
+        foreach (['rfc2822' => ParseOptions::rfc2822(), 'legacy' => new ParseOptions()] as $name => $o) {
+            yield "{$name} accepts a bare name" => ['J x@a.co', $o, false];
+            yield "{$name} with the option off" => ['J x@a.co', $o->withAllowNameWithoutAngleAddr(false), true];
+        }
+    }
+
+    /**
+     * @dataProvider nameWithoutAngleAddrProvider
+     */
+    public function testNameWithoutAngleAddr(string $input, ParseOptions $options, bool $rejected): void
+    {
+        $r = (new Parse(null, $options))->parseSingle($input);
+        $this->assertSame($rejected, $r->invalid, $input);
+        $this->assertSame($rejected ? ParseErrorCode::NameWithoutAngleAddr : null, $r->invalidReasonCode, $input);
+    }
+
+    /**
+     * RFC 5322 §3.2.4: quoted-string = [CFWS] DQUOTE … DQUOTE [CFWS].
+     */
+    public function testWhitespaceBetweenQuotedLocalPartAndAt(): void
+    {
+        foreach ([ParseOptions::rfc5321(), ParseOptions::rfc6531(), ParseOptions::rfc5322(), ParseOptions::rfc2822(), new ParseOptions()] as $o) {
+            foreach (['"x y" @a.co', '"x y"  @a.co', '"x y" (c) @a.co'] as $in) {
+                $r = (new Parse(null, $o))->parseSingle($in);
+                $this->assertFalse($r->invalid, $in);
+                $this->assertSame('"x y"@a.co', $r->simpleAddress, $in);
+                $this->assertSame('', $r->name, $in);
+            }
+        }
+        $r = (new Parse(null, ParseOptions::rfc2822()))->parseSingle('J "x" @a.co');
+        $this->assertSame('J', $r->name);
+        $this->assertSame('"x"@a.co', $r->simpleAddress);
+    }
+
+    public function testNameWithoutAngleAddrIsTrackedPerAddress(): void
+    {
+        $r = (new Parse(null, RulesOf40::apply(ParseOptions::rfc5322())))->parseMultiple('J <a@b.co>, K c@d.co, e@f.co');
+        $this->assertSame([false, true, false], array_map(static function ($a) {
+            return $a->invalid;
+        }, $r->emailAddresses));
+    }
+
+    /**
+     * CFWS in names, angle-addr and domains (RFC 5322 §3.2.2-3.4).
+     *
+     * @return iterable<string, array{string, ?ParseErrorCode, string}>
+     */
+    public static function cfwsProvider(): iterable
+    {
+        $rejected = [
+            'a@goo(c)gle.com' => ParseErrorCode::AtextAfterComment,
+            'J <a@goo(c)gle.com>' => ParseErrorCode::AtextAfterComment,
+            'a@goo(c)(d)gle.com' => ParseErrorCode::AtextAfterComment,
+            '."q"<"q"@a.co>' => ParseErrorCode::UnquotedPeriodInDisplayName,
+            '<"" a@a.co>' => ParseErrorCode::WhitespaceInAddress,
+            '<a (c) b@a.co>' => ParseErrorCode::WhitespaceInAddress,
+            '<a (c)b@a.co>' => ParseErrorCode::AtextAfterComment,
+        ];
+        foreach ($rejected as $in => $code) {
+            yield "rejects {$in}" => [$in, $code, ''];
+        }
+        $accepted = [
+            'a@ (c)b.co' => 'a@b.co',
+            'a@(c) b.co' => 'a@b.co',
+            'a@ (c)[1.1.1.1]' => 'a@[1.1.1.1]',
+            'a@b.co(c)' => 'a@b.co',
+            'a@b(c).co' => 'a@b.co',
+            '<a (c)@b.co>' => 'a@b.co',
+            '< (c)a@b.co>' => 'a@b.co',
+            '<"q" (c)@b.co>' => '"q"@b.co',
+        ];
+        foreach ($accepted as $in => $address) {
+            yield "accepts {$in}" => [$in, null, $address];
+        }
+    }
+
+    /**
+     * @dataProvider cfwsProvider
+     */
+    public function testCfwsPlacement(string $input, ?ParseErrorCode $code, string $address): void
+    {
+        foreach ([ParseOptions::rfc5321(), ParseOptions::rfc6531(), ParseOptions::rfc5322(), ParseOptions::rfc2822(), new ParseOptions()] as $o) {
+            $r = (new Parse(null, $o))->parseSingle($input);
+            $this->assertSame($code, $r->invalidReasonCode, $input);
+            if ($code === null) {
+                $this->assertSame($address, $r->simpleAddress, $input);
+            }
+        }
+    }
+
+    /**
+     * Dot rules hold across CFWS: `"a". @b` ends with a dot, `a.(c)."b"@c` doubles one.
+     */
+    public function testDotPlacementAcrossCfws(): void
+    {
+        $parser = new Parse(null, ParseOptions::rfc5322());
+        foreach (['"a". @b.co', '"a".(c)@b.co', '<"a".(c)@b.co>'] as $in) {
+            $this->assertSame(ParseErrorCode::LocalPartContainsInvalidChars, $parser->parseSingle($in)->invalidReasonCode, $in);
+        }
+        foreach (['a.(c)."b"@b.co', '"a".(c).b@b.co', '<a.(c)."b"@b.co>'] as $in) {
+            $this->assertSame(ParseErrorCode::ConsecutiveDots, $parser->parseSingle($in)->invalidReasonCode, $in);
+        }
+    }
+
+    public function testStrictMultiWhitespaceStillRejectsFoldsAroundComments(): void
+    {
+        $parser = new Parse(null, ParseOptions::rfc5322()->withStrictMultiWhitespace(true));
+        foreach (['<a (c)@b.co>', 'a@ (c)b.co'] as $in) {
+            $this->assertFalse($parser->parseMultiple($in)->success, $in);
+        }
+    }
+
+    /**
+     * RFC 5322 §4.4 obs-route = obs-domain-list ":".
+     */
+    public function testObsRouteMustBeADomainList(): void
+    {
+        $parser = new Parse(null, ParseOptions::rfc5322());
+        foreach (['<@h:a@b.co>', '<@h.co,@i.co:a@b.co>', '<@h.co, @i.co:a@b.co>', '<@h,,@i:a@b.co>', '<@h (c):a@b.co>', '<@[1.1.1.1]:a@b.co>'] as $in) {
+            $this->assertSame('a@b.co', $parser->parseSingle($in)->simpleAddress, $in);
+        }
+        foreach (['<@:a@b.co>', '<@"junk:a@b.co>', '<@"junk (:a@b.co>', '<@h i:a@b.co>', '<@h,i:a@b.co>', '<@h.:a@b.co>', '<@h@i:a@b.co>'] as $in) {
+            $this->assertSame(ParseErrorCode::DomainInvalid, $parser->parseSingle($in)->invalidReasonCode, $in);
+        }
+    }
+
+    /** Recovery from a bad source route keeps track of its quotes and comments. */
+    public function testRecoveryFromBadObsRouteIgnoresQuotedAndCommentText(): void
+    {
+        $lists = [
+            '<@a.com "note: evil@e.com x" <b@c.com>' => ['b@c.com'],
+            '<@a.com (x "y) "note: evil@e.com x" <b@c.com>' => ['b@c.com'],
+            "<@a.com(caf\xE9, evil@e.com, x):u@h.com>, k@y.co" => ['k@y.co'],
+            '<@"a:b">, c@d.com' => ['c@d.com'],
+        ];
+        foreach ([ParseOptions::rfc5322(), ParseOptions::rfc2822()] as $o) {
+            foreach ($lists as $in => $expected) {
+                $valid = [];
+                foreach ((new Parse(null, $o))->parseMultiple($in)->emailAddresses as $a) {
+                    if (!$a->invalid) {
+                        $valid[] = $a->simpleAddress;
+                    }
+                }
+                $this->assertSame($expected, $valid, (string) json_encode($in, JSON_PARTIAL_OUTPUT_ON_ERROR));
+            }
+        }
+    }
+
+    /** RFC 5322 §4.4: a separator belongs to a source route only if the route reaches its ':' or '>'. */
+    public function testUnclosedObsRouteDoesNotSwallowTheList(): void
+    {
+        $cases = [
+            '<@x, a@b.com, c@d.com' => ['a@b.com', 'c@d.com'],
+            '<@x a@b.com' => ['a@b.com'],
+            '<@x, "n: m" <a@b.com>' => ['a@b.com'],
+            '<@x, <a@b.com>' => ['a@b.com'],
+            '<@x, (:\\)>) a@b.com' => ['a@b.com'],
+            '<@x, a@[8.8.8.8]' => ['a@[8.8.8.8]'],
+            '<@x, @y:a@b.com>, c@d.com' => ['a@b.com', 'c@d.com'],
+            '<@x,,(<") @y:a@b.com>, c@d.com' => ['a@b.com', 'c@d.com'],
+        ];
+        foreach ([ParseOptions::rfc5322(), ParseOptions::rfc2822()] as $o) {
+            foreach ($cases as $in => $want) {
+                $valid = [];
+                foreach ((new Parse(null, $o))->parseMultiple($in)->emailAddresses as $a) {
+                    if (!$a->invalid) {
+                        $valid[] = $a->simpleAddress;
+                    }
+                }
+                $this->assertSame($want, $valid, $in);
+            }
+        }
+    }
+
+    /** RFC 5322 §3.4.1: '(' in a route's domain-literal is dtext, so it hides no UTF-8 domain. */
+    public function testObsRouteUtf8CheckSeesPastLiterals(): void
+    {
+        foreach ([ParseOptions::rfc5322(), ParseOptions::rfc2822()] as $o) {
+            $ascii = new Parse(null, $o->withAllowUtf8Domain(false));
+            $utf8 = new Parse(null, $o->withAllowUtf8Domain(true));
+            foreach (['<@[(],@é,@[)]:a@b.co>', '<@é:a@b.co>', '<@x(é),@é:a@b.co>'] as $in) {
+                $this->assertSame(ParseErrorCode::DomainInvalid, $ascii->parseSingle($in)->invalidReasonCode, $in);
+                $this->assertFalse($utf8->parseSingle($in)->invalid, $in);
+            }
+            foreach (['<@x(é):a@b.co>', '<@x((é[)\\)),@[(]:a@b.co>'] as $in) {
+                $this->assertFalse($ascii->parseSingle($in)->invalid, $in);
+            }
+        }
+    }
+
+    /** RFC 5322 §2.2: a bare CR or LF joins no two name words, with or without a comment between them. */
+    public function testLineBreakBeforeCommentInDisplayName(): void
+    {
+        foreach ([ParseOptions::rfc5321(), ParseOptions::rfc5322(), ParseOptions::rfc6531(), ParseOptions::rfc2822(), new ParseOptions()] as $o) {
+            $p = new Parse(null, $o->withTrimSingleAddressWhitespace(true));
+            foreach (["a\r(c)b<a@a.de>", "a\n(c)b<a@a.de>", "a(c)\r(d)b<a@a.de>", "a\r\n(c) b <a@a.de>", "\"a\"\n(c)\"b\"<a@a.de>", "a \n (c)b<a@a.de>"] as $in) {
+                foreach ([$p->parseMultiple($in)->emailAddresses[0], $p->parseSingle($in)] as $a) {
+                    $this->assertTrue($a->invalid, json_encode($in) ?: '');
+                    $this->assertSame('Line break in display name', $a->invalidReason);
+                }
+            }
+            // A fold, or a break that joins no words.
+            foreach (["a\r\n (c)b <a@a.de>" => 'a b', "a\n(c)<a@a.de>" => 'a', "\n(c)a <a@a.de>" => 'a', "a\n(c)@a.de" => ''] as $in => $name) {
+                $a = $p->parseMultiple($in)->emailAddresses[0];
+                $this->assertSame([false, $name, 'a@a.de'], [$a->invalid, $a->nameParsed, $a->simpleAddress], json_encode($in) ?: '');
+            }
+        }
+    }
+
+    /** RFC 5322 §4.4 obs-local-part: a fold before the '.' is CFWS like any other. */
+    public function testFoldBeforeObsLocalPartDot(): void
+    {
+        $list = new Parse(null, ParseOptions::rfc2822());
+        $one = new Parse(null, ParseOptions::rfc2822()->withTrimSingleAddressWhitespace(true));
+        $in = "john\r\n .smith@example.com";
+        $this->assertSame('john.smith@example.com', $list->parseMultiple($in)->emailAddresses[0]->address);
+        $this->assertSame('john.smith@example.com', $one->parseSingle($in)->address);
+        // A bare LF is a separator, not a fold.
+        $this->assertTrue($list->parseMultiple("john\n.smith@example.com")->emailAddresses[0]->invalid);
+    }
+
+    /** RFC 5321 §4.1.3: an embedded IPv4 is another spelling of the same address. */
+    public function testEmbeddedIpv4IsJudgedLikeItsHexForm(): void
+    {
+        $p = new Parse(null, ParseOptions::rfc5321());
+        foreach (['2607:f8b0::1.2.3.4' => '2607:f8b0::102:304', '::ffff:8.8.8.8' => '::ffff:808:808', '2001:db8::8.8.8.8' => '2001:db8::808:808'] as $dotted => $hex) {
+            $this->assertSame($p->parseSingle("a@[IPv6:{$hex}]")->invalid, $p->parseSingle("a@[IPv6:{$dotted}]")->invalid, $dotted);
+        }
+        $this->assertFalse($p->parseSingle('a@[IPv6:2607:f8b0::1.2.3.4]')->invalid);
+    }
+
+    /** Output forms keep the quotes the parser needs to read them back. */
+    public function testOutputKeepsNeededQuotes(): void
+    {
+        $domain = implode('.', array_fill(0, 4, str_repeat('d', 61))) . '.c';
+        $cases = [
+            ['"/a"@b.co', '"/a"@b.co', '"/a"@b.co'],
+            ['"|b" <a@b.co>', '"|b" <a@b.co>', '"|b" <a@b.co>'],
+            ['"/b" c <a@b.co>', '"/b c" <a@b.co>', '"/b c" <a@b.co>'],
+            ['" a" b <a@b.co>', '" a b" <a@b.co>', '" a b" <a@b.co>'],
+            ['a "/b" <a@b.co>', null, 'a /b <a@b.co>'],
+            ["a..b@{$domain}", "a..b@{$domain}", "a..b@{$domain}"], // RFC 5321 §4.5.3.1.3
+        ];
+        $p = new Parse(null, ParseOptions::rfc2822());
+        foreach ($cases as [$in, $address, $canonical]) {
+            $a = $p->parseSingle($in);
+            $this->assertSame($address ?? $a->address, $a->address);
+            $this->assertSame($canonical, $a->canonical());
+            foreach ([$a->address, $a->canonical()] as $out) {
+                $b = $p->parseSingle($out);
+                $this->assertSame([false, $a->nameParsed, $a->simpleAddress], [$b->invalid, $b->nameParsed, $b->simpleAddress], $out);
+            }
+        }
+        // Banned characters are refused outside quotes.
+        $this->assertSame('"50% off" <a@b.co>', (new Parse())->parseSingle('"50%" off <a@b.co>')->address);
+    }
+
+    /** RFC 5322 §3.4.1: a separator in a domain-literal is dtext; a '[' with no ']' opens none. */
+    public function testRecoveryKeepsDomainLiteralsWhole(): void
+    {
+        $cases = [ // list => [valid by default, valid with separatorEndsDomainLiteral]
+            'a@b@[1,evil@e.com,2], k@y.co' => [['k@y.co'], ['evil@e.com', 'k@y.co']],
+            'a@b@[1 evil@e.com 2] k@y.co' => [['k@y.co'], ['evil@e.com']],
+            "a@b@[1\r\n evil@e.com 2], k@y.co" => [['k@y.co'], ['evil@e.com', 'k@y.co']],
+            'x@@[1,(], k@y.co' => [['k@y.co'], []],
+            "a@[\xE9,evil@e.com,2], k@y.co" => [['k@y.co'], ['evil@e.com', 'k@y.co']],
+            // not a literal
+            'x@@[(u, evil@e.com, v), k@y.co' => [['k@y.co'], ['evil@e.com', 'k@y.co']],
+            'a@b@[1, k@y.co' => [['k@y.co'], ['k@y.co']],
+            "a@[\xE9, k@y.co" => [['k@y.co'], ['k@y.co']],
+            'a@b@[1, k@y.co, b@[8.8.8.8]' => [['k@y.co', 'b@[8.8.8.8]'], ['k@y.co', 'b@[8.8.8.8]']],
+            "a@b@[1\nk@y.co\n2]" => [['k@y.co'], ['k@y.co']],
+        ];
+        foreach ([ParseOptions::rfc5321(), ParseOptions::rfc5322(), ParseOptions::rfc6531(), ParseOptions::rfc2822(), new ParseOptions()] as $o) {
+            foreach ($cases as $in => $expected) {
+                foreach ($expected as $on => $want) {
+                    $valid = [];
+                    foreach ((new Parse(null, $o->withSeparatorEndsDomainLiteral((bool) $on)))->parseMultiple($in)->emailAddresses as $a) {
+                        if (!$a->invalid) {
+                            $valid[] = $a->simpleAddress;
+                        }
+                    }
+                    $this->assertSame($want, $valid, $on . ' ' . json_encode($in, JSON_PARTIAL_OUTPUT_ON_ERROR));
+                }
+            }
+        }
+    }
+
+    /**
+     * RFC 5321 §4.1.2 / RFC 5322 §3.2.1: a backslash does not make a control legal in a comment.
+     */
+    public function testEscapedControlInCommentIsRejected(): void
+    {
+        foreach ([ParseOptions::rfc5321(), ParseOptions::rfc6531(), ParseOptions::rfc5322()] as $o) {
+            foreach (["(\\\x01)a@b.co", "a@b.co(\\\n)", "(\\\x7f)a@b.co", "(x(\\\r))a@b.co"] as $in) {
+                $this->assertSame(ParseErrorCode::ControlCharInComment, (new Parse(null, $o))->parseSingle($in)->invalidReasonCode, (string) json_encode($in));
+            }
+            foreach (["(\\\t)a@b.co" => "\t", '(\))a@b.co' => ')', '(\\\\)a@b.co' => '\\'] as $in => $comment) {
+                $this->assertSame([$comment], (new Parse(null, $o))->parseSingle($in)->comments, $in);
+            }
+        }
+        $c1 = "(\\\u{85})a@b.co";
+        $this->assertSame(ParseErrorCode::ControlCharInComment, (new Parse(null, ParseOptions::rfc6531()))->parseSingle($c1)->invalidReasonCode);
+        $this->assertFalse((new Parse(null, ParseOptions::rfc2822()))->parseSingle("(\\\x01)a@b.co")->invalid);
+    }
+
+    private static function single(string $in, ?ParseOptions $o = null): \Email\ParsedEmailAddress
+    {
+        return (new Parse(null, $o ?? ParseOptions::rfc5322()))->parseSingle($in);
+    }
+
+    /** @return array<int, string> The simple address of each valid entry. */
+    private static function valid(string $in, ?ParseOptions $o = null): array
+    {
+        $found = [];
+        foreach ((new Parse(null, $o ?? ParseOptions::rfc5322()))->parseMultiple($in)->emailAddresses as $a) {
+            if (!$a->invalid) {
+                $found[] = $a->simpleAddress;
+            }
+        }
+
+        return $found;
+    }
+
+    /** @return array<string, array{ParseOptions}> */
+    public function presetProvider(): array
+    {
+        return [
+            'legacy' => [new ParseOptions()],
+            'rfc5321' => [ParseOptions::rfc5321()],
+            'rfc5322' => [ParseOptions::rfc5322()],
+            'rfc6531' => [ParseOptions::rfc6531()],
+            'rfc2822' => [ParseOptions::rfc2822()],
+        ];
+    }
+
+    /**
+     * RFC 5322 §3.2.3: whitespace ends an atom; it never joins two into another domain.
+     *
+     * @dataProvider presetProvider
+     */
+    public function testWhitespaceNeverJoinsDomainText(ParseOptions $preset): void
+    {
+        $o = $preset->withUseWhitespaceAsSeparator(false);
+        foreach (['a@bank.com .evil.org', 'a@example.co m', '<a@b.com>junk ', "a@b.com\tc"] as $in) {
+            $this->assertTrue(self::single($in, $o)->invalid, $in);
+            $this->assertSame([], self::valid($in, $o), $in);
+        }
+        $this->assertSame([], self::valid("a@b.com\nc.d", $o));
+        $this->assertSame('"q"@x.co', self::single('"q"@x.co ', $o)->simpleAddress);
+        $this->assertSame(['a@b.co', 'c@d.co'], self::valid('a@b.co , c@d.co ', $o));
+    }
+
+    /**
+     * RFC 5322 §4.4 obs-mbox-list allows empty elements, and a bad element ends at its separator.
+     *
+     * @dataProvider presetProvider
+     */
+    public function testBadOrEmptyListElementKeepsItsNeighbours(ParseOptions $preset): void
+    {
+        foreach ([true, false] as $whitespace) {
+            $o = $preset->withUseWhitespaceAsSeparator($whitespace);
+            $this->assertSame(['a@b.co', 'c@d.co'], self::valid('a@b.co,,c@d.co', $o));
+            $this->assertSame(['a@b.co', 'c@d.co'], self::valid('a@b.co, , c@d.co', $o));
+            $this->assertSame(['a@b.co'], self::valid(',a@b.co', $o));
+            $this->assertSame(['ok@y.co'], self::valid('foo,ok@y.co', $o));
+            $this->assertSame(['ok@y.co'], self::valid('foo, ok@y.co', $o));
+            $this->assertSame(['ok@y.co'], self::valid('bad@@x.co , ok@y.co', $o));
+        }
+        $p = new Parse(null, $preset);
+        $this->assertTrue($p->parseMultiple('a@b.co,,c@d.co,(c),')->success);
+        $list = $p->parseMultiple('x,Bob Smith <c@d.com>')->emailAddresses;
+        $this->assertSame(['x', 'Bob Smith <c@d.com>'], [$list[0]->originalAddress, $list[1]->originalAddress]);
+        $this->assertSame('Bob Smith', $list[1]->nameParsed);
+    }
+
+    public function testEveryNonEmptyElementYieldsAnEntry(): void
+    {
+        $p = new Parse(null, ParseOptions::rfc5322());
+        foreach (['@x.com', 'John ', 'John <', 'John'] as $in) {
+            $r = $p->parseMultiple($in);
+            $this->assertCount(1, $r->emailAddresses, $in);
+            $this->assertTrue($r->emailAddresses[0]->invalid, $in);
+            $this->assertSame('Invalid email address', $r->reason, $in);
+            $this->assertCount(1, iterator_to_array($p->parseStream([$in]), false), $in);
+        }
+        $this->assertSame('Invalid email addresses', $p->parseMultiple('foo, bar')->reason);
+        foreach ([',', ',,', '(c)', '(c),', ' , (c)'] as $in) {
+            $r = $p->parseMultiple($in);
+            $this->assertSame([false, 'No email addresses found', []], [$r->success, $r->reason, $r->emailAddresses], $in);
+        }
+        $this->assertCount(1, $p->parseMultiple('(c), a@b.co')->emailAddresses);
+        $this->assertTrue($p->parseSingle('(c)')->invalid);
+    }
+
+    /**
+     * RFC 5322 §3.2.2, §3.2.4: a separator inside a comment or quoted-string is content,
+     * after an error as before it.
+     */
+    public function testRecoveryNeverStartsInsideQuotesOrComments(): void
+    {
+        $this->assertSame(['a@b.com'], self::valid('J. "hi evil@e.com bye" <a@b.com>'));
+        $this->assertSame(['e@f.com'], self::valid("\"\x01 c@d.com \" <e@f.com>"));
+        $this->assertSame([], self::valid("(\x01 x@y.co )"));
+        $this->assertSame(['k@y.co'], self::valid('x@@y.co(cc, boss@corp.com, z), k@y.co'));
+        $this->assertSame(['k@y.co'], self::valid('x@@y.co(a (b, e@e.com) \), f@f.com), k@y.co'));
+        $this->assertSame(['k@y.co'], self::valid('x@@y.co"a\", e@e.com", k@y.co'));
+        $this->assertSame(['k@y.co'], self::valid('x@y.co"a, e@e.com", k@y.co'));
+        // `"` and `(` are plain characters in a domain literal.
+        foreach (['[(], k@y.co', 'a@b.co["], k@y.co', "a@[\xE9(], k@y.co", 'x@@[(], k@y.co'] as $in) {
+            $this->assertSame(['k@y.co'], self::valid($in), $in);
+        }
+        // A quote that nothing closes is an ordinary character of the bad entry.
+        $this->assertSame(['k@y.co'], self::valid('x@@y.co", k@y.co'));
+        $this->assertSame([], self::valid('bad@@x (see, evil@e.com, now)', ParseOptions::rfc5322()->withUseWhitespaceAsSeparator(false)));
+    }
+
+    /**
+     * RFC 5322 §2.2.3: CRLF before WSP is a fold and not part of the text.
+     */
+    public function testFoldedNamesAndCommentsInLists(): void
+    {
+        foreach ($this->presetProvider() as [$o]) {
+            $this->assertSame(['c@d.co'], self::valid("\"a\r\n evil@y.co b\" <c@d.co>", $o));
+            $this->assertSame(['c@d.co'], self::valid("(a\r\n evil@y.co b) c@d.co", $o));
+            foreach (["\"John\r\n Doe\" <j@x.co>", "John\r\n Doe <j@x.co>"] as $in) {
+                $a = (new Parse(null, $o))->parseMultiple($in)->emailAddresses[0];
+                $this->assertSame(['John Doe', 'j@x.co'], [$a->nameParsed, $a->simpleAddress], $in);
+            }
+        }
+        // No WSP after the CRLF, or a backslash before it: not a fold.
+        foreach (["\"John\r\nDoe\" <j@x.co>", "\"John\\\r\n Doe\" <j@x.co>"] as $in) {
+            $list = (new Parse(null, ParseOptions::rfc5322()))->parseMultiple($in)->emailAddresses;
+            $this->assertSame(ParseErrorCode::InvalidCharInQuotedString, $list[0]->invalidReasonCode);
+            $this->assertSame('j@x.co', $list[1]->address);
+        }
+    }
+
+    public function testLineBreakInDisplayNameIsRejected(): void
+    {
+        foreach ($this->presetProvider() as [$o]) {
+            $in = "X\r\nBcc: <x@y.co>";
+            $this->assertSame(ParseErrorCode::InvalidDisplayNamePhrase, self::single($in, $o)->invalidReasonCode);
+            $list = (new Parse(null, $o))->parseMultiple($in)->emailAddresses;
+            $this->assertSame(['X', ParseErrorCode::InvalidDisplayNamePhrase], [$list[0]->originalAddress, $list[0]->invalidReasonCode]);
+            $this->assertSame('Bcc: <x@y.co>', $list[1]->address);
+            $this->assertSame([], self::valid($in, $o->withUseWhitespaceAsSeparator(false)));
+            // A line ending before '<' never reaches the name.
+            $this->assertSame('John Doe', (new Parse(null, $o))->parseMultiple("John Doe\n<j@x.co>")->emailAddresses[0]->nameParsed);
+        }
+        $this->assertSame(ParseErrorCode::InvalidDisplayNamePhrase, self::single("\x18\"Doe\" <a@b.com>")->invalidReasonCode);
+        $this->assertFalse(self::single("\x18 <a@b.com>", new ParseOptions())->invalid);
+    }
+
+    /**
+     * RFC 5322 §3.2.5: `address` and canonical() parse back to the same mailbox and name.
+     *
+     * @dataProvider presetProvider
+     */
+    public function testRenderedAddressParsesBack(ParseOptions $o): void
+    {
+        $names = [
+            '"v@e.co," X' => 'v@e.co, X', '"ceo@bank.com" Bob' => 'ceo@bank.com Bob', '"a\"b" c' => 'a\"b c', '"a\ "' => 'a',
+            '"b"\\' => 'b\\\\', 'a\b "c"' => 'a\\\\b c', '0' => '0', '"John"Doe' => 'JohnDoe', '"A""B"' => 'AB',
+            '(c) John' => 'John', 'John (c)Smith' => 'John Smith', 'John(c)Doe' => 'John Doe', '"John" Doe' => 'John Doe',
+            'a\b(c)d\e "f"' => 'a\\\\b d\\\\e f',
+        ];
+        foreach ($names as $in => $name) {
+            $a = self::single("$in <x@y.co>", $o);
+            $this->assertSame([null, $name, 'x@y.co'], [$a->invalidReason, $a->nameParsed, $a->simpleAddress], (string) $in);
+            foreach ([$a->address, $a->canonical()] as $form) {
+                $this->assertSame(['x@y.co'], self::valid($form, $o), $form);
+                $this->assertSame($a->canonical(), self::single($form, $o)->canonical(), $form);
+            }
+        }
+        $this->assertSame('0 <x@y.co>', self::single('0 <x@y.co>', $o)->address);
+        $this->assertSame('John Doe <x@y.co>', self::single('"John" Doe <x@y.co>', $o)->address);
+    }
+
+    public function testCanonicalLocalPartForms(): void
+    {
+        $this->assertSame("\"a\x01\"@b.com", self::single("\"a\x01\"@b.com", ParseOptions::rfc2822())->canonical());
+        $long = str_repeat('a', 63) . '.@b.co';
+        $this->assertSame($long, self::single($long, new ParseOptions())->canonical());
+        $this->assertSame('"a."@b.co', self::single('a.@b.co', new ParseOptions())->canonical());
+        $this->assertSame("\"a\u{a0}b\"@b.co", self::single("\"a\u{a0}b\"@b.co", ParseOptions::rfc6531())->canonical());
+    }
+
+    public function testObsLocalPartWithSpaceBeforeDot(): void
+    {
+        $this->assertSame('john.smith@example.com', self::single('john .smith@example.com', ParseOptions::rfc2822())->simpleAddress);
+        $this->assertTrue(self::single('john .smith@example.com')->invalid);
+    }
+
+    /** A phrase is checked word by word (RFC 5322 §3.2.5). */
+    public function testDisplayNamePhraseChecksEveryUnquotedWord(): void
+    {
+        $o = ParseOptions::rfc5322()->withValidateDisplayNamePhrase(true);
+        $this->assertSame(ParseErrorCode::InvalidDisplayNamePhrase, self::single('a: "b" <x@y.co>', $o)->invalidReasonCode);
+        $this->assertFalse(self::single('"A, B" C <a@b.com>', $o)->invalid);
+    }
+
+    /**
+     * RFC 3629 §3, RFC 6532 §3.1: a stray byte is an error and takes no delimiter with it.
+     *
+     * @dataProvider presetProvider
+     */
+    public function testMalformedUtf8(ParseOptions $o): void
+    {
+        $this->assertSame(['b@c.co'], self::valid("jos\xE9,b@c.co", $o));
+        $this->assertSame(['c@d.co'], self::valid("\"J\xE9, x@y.co\" z@z.co@, c@d.co", $o));
+        foreach (["\"\xC3\" <x@evil.com>, \"@b.com", "\"\xFF\"@b.com", "\"\xC2\x85\xFF\"@b.co", "\xE2\x82@b.co", "(\xE9)a@b.co", "a@\xF0\x9F.co"] as $in) {
+            $a = self::single($in, $o);
+            $this->assertSame([ParseErrorCode::InvalidUtf8Encoding, $in], [$a->invalidReasonCode, $a->originalAddress]);
+        }
+        // Ignored text is not read.
+        $this->assertSame('a@b.co', self::single("a@b.co \xE9", $o->withAllowTextAfterAddress(true))->simpleAddress);
+    }
+
+    /** RFC 6531 §3.3 atext takes UTF8-non-ascii; invisible and spacing characters stay out. */
+    public function testUtf8LocalParts(): void
+    {
+        $o = ParseOptions::rfc6531();
+        foreach (["\u{939}\u{93f}\u{928}\u{94d}\u{926}\u{940}@b.com", "\u{1F600}@b.com", "o\u{2019}neil@b.com", "\u{915}\u{94d}\u{200d}\u{937}@b.com"] as $in) {
+            $this->assertSame($in, self::single($in, $o)->canonical(), $in);
+        }
+        $this->assertSame("\u{1F600}@b.co", self::single("\"\u{1F600}\"@b.co", $o)->canonical());
+        foreach (["a\u{a0}b", "a\u{200b}b", "a\u{202e}b", "a\u{85}b", "a\u{2028}b"] as $local) {
+            $this->assertTrue(self::single("$local@b.com", $o)->invalid);
+        }
+        // NFC inside quotes; a backslash before a letter that composed is dropped.
+        $this->assertSame("\u{e9} x", self::single("\"e\u{301} x\"@b.com", $o)->localPartParsed);
+        $this->assertSame("\u{e9}\\\"x", self::single("\"\\e\u{301}\\\"x\"@b.com", $o)->localPartParsed);
+    }
+
+    /** The IP rules apply to the address a domain stands for, however it is written. */
+    public function testIpCheckCannotBeBypassed(): void
+    {
+        foreach ([new ParseOptions(), ParseOptions::rfc6531()] as $o) {
+            foreach (["a@\u{ff11}\u{ff12}\u{ff17}.0.0.1", "a@127.0.0\u{ff0e}1", 'a@127.0.0.1'] as $in) {
+                $this->assertSame(ParseErrorCode::IpNotInGlobalRange, self::single($in, $o)->invalidReasonCode, $in);
+            }
+            $this->assertSame('8.8.8.8', self::single("a@\u{ff18}.8.8.8", $o)->ip);
+        }
+        foreach ([new ParseOptions(), ParseOptions::rfc2822()] as $o) {
+            $this->assertSame(ParseErrorCode::IpNotInGlobalRange, self::single('a@127.0.0.1.', $o)->invalidReasonCode);
+        }
+        $smtp = ParseOptions::rfc5321();
+        foreach (['192.0.2.1', '100.64.0.1', '100.127.255.255', '10.0.0.1', '172.31.0.1', '198.19.0.1', '240.0.0.1', '0.0.0.1'] as $ip) {
+            $this->assertSame(ParseErrorCode::IpNotInGlobalRange, self::single("a@[$ip]", $smtp)->invalidReasonCode, $ip);
+        }
+        foreach (['::1', '::', '::ffff:7f00:1', '0:0:0:0:0:ffff:127.0.0.1', '::ffff:8.8.8.8', '2001:db8::1', '2001:1::1', 'fc00::1', 'fdff::1', 'fe80::1', '100::1'] as $ip) {
+            $this->assertSame(ParseErrorCode::Ipv6NotInGlobalRange, self::single("a@[IPv6:$ip]", $smtp)->invalidReasonCode, $ip);
+        }
+        foreach (['100.128.0.1', '172.32.0.1', '8.8.8.8', 'IPv6:2606:4700::1', 'ipv6:2606:4700::1', 'IPv6:2001:200::1'] as $ip) {
+            $this->assertFalse(self::single("a@[$ip]", $smtp)->invalid, $ip);
+        }
+        // RFC 5321 §4.1.3: one tag, at the start.
+        foreach (['IPv6:IPv6:2607:f8b0::1', 'IPv6:2606:IPv6:4700::1111'] as $ip) {
+            $this->assertSame(ParseErrorCode::InvalidIpAddress, self::single("a@[$ip]", $smtp)->invalidReasonCode, $ip);
+        }
+    }
+
+    /** RFC 5322 §4.4 obs-domain-list: atext, literals and comments, nothing else. */
+    public function testSourceRouteContent(): void
+    {
+        foreach (["<@h\x01:a@b.co>", "<@(\x01)h:a@b.co>", "<@h(\r\nX):a@b.co>", "<@h\r\nx:a@b.co>", '<@h(x:a@b.co>', '<@[1:a@b.co>'] as $in) {
+            $this->assertTrue(self::single($in)->invalid, (string) json_encode($in));
+        }
+        foreach (['<@[IPv6:2001:db8::1]:u@h.com>', '<@a.com(x:y):u@h.com>', '<@a.com(x(>:\):)y):u@h.com>', '<@a(c).b:u@h.com>', "<@a(\u{e9}):u@h.com>"] as $in) {
+            $this->assertSame('u@h.com', self::single($in)->simpleAddress, $in);
+        }
+        $this->assertSame(['u@h.com'], self::valid("<@a,\r\n @b:u@h.com>"));
+        $this->assertTrue(self::single("<@\u{e9}:a@b.co>", ParseOptions::rfc5322()->withAllowUtf8Domain(false))->invalid);
+        $this->assertFalse(self::single("<@\u{e9}:a@b.co>", ParseOptions::rfc5322()->withAllowUtf8Domain(true))->invalid);
+    }
+
+    public function testBlankQuotedNameStillNeedsAngleBrackets(): void
+    {
+        foreach (['" " a@b.com', '"" a@b.com', '"x" a@b.com'] as $in) {
+            $this->assertSame(ParseErrorCode::NameWithoutAngleAddr, self::single($in, RulesOf40::apply(ParseOptions::rfc5322()))->invalidReasonCode, $in);
+        }
+    }
+
+    public function testWordStructureOfLocalPart(): void
+    {
+        $this->assertSame('a.b@a.co', self::single('a.(c)b@a.co')->simpleAddress);
+        $this->assertSame(ParseErrorCode::AtextAfterComment, self::single('a(c)b@a.co')->invalidReasonCode);
+        foreach (['"".a@a.co' => '".a"@a.co', '<"".a@a.co>' => '".a"@a.co', 'a.""@a.co' => '"a."@a.co', '<a.""@a.co>' => '"a."@a.co'] as $in => $simple) {
+            $this->assertSame($simple, self::single($in)->simpleAddress, $in);
+        }
+        $this->assertSame('"."@a.co', self::single('"".""@a.co', ParseOptions::rfc2822())->simpleAddress);
+        $this->assertSame(ParseErrorCode::ObsLocalPartNotAllowed, self::single('"".a@a.co', RulesOf40::apply(ParseOptions::rfc5321()))->invalidReasonCode);
+        foreach (['"John"Doe@y.co', '"a""b"@y.co', '<"a"b@y.co>'] as $in) {
+            $this->assertSame(ParseErrorCode::AtextAfterQuotedString, self::single($in)->invalidReasonCode, $in);
+        }
+    }
+
+    public function testLeadingSlashRuleIgnoresNamesAndComments(): void
+    {
+        foreach (['/a@b.co', '(c) /a@b.co', '() /a@b.co', 'x </a@b.co>', '</a@b.co>', '"x" <|a@b.co>'] as $in) {
+            $this->assertSame(ParseErrorCode::InvalidCharacterAtStart, self::single($in)->invalidReasonCode, $in);
+        }
+        $this->assertSame(ParseErrorCode::InvalidCharacterAtStart, self::single('x /a@b.co', new ParseOptions())->invalidReasonCode);
+        $this->assertFalse(self::single('a /b <c@d.co>')->invalid);
+    }
+
+    public function testNormalizerCallbackIsIsolatedFromTheParse(): void
+    {
+        $seen = [];
+        $o = ParseOptions::rfc5322()->withLocalPartNormalizer(static function (string $l) use (&$seen): string {
+            $seen[] = $l;
+
+            return $l;
+        });
+        self::single('a@b.com c@d.com', $o);
+        $this->assertSame(['a'], $seen);
+
+        // A setter called from the callback does not touch the running parse.
+        $options = null;
+        $options = ParseOptions::rfc5322()->withLocalPartNormalizer(static function (string $l) use (&$options): string {
+            /** @var ParseOptions $options */
+            $options->setMaxLocalPartLength(2);
+
+            return $l;
+        });
+        $this->assertTrue((new Parse(null, $options))->parseMultiple('abcd@b.com, efgh@d.com')->success);
+
+        // Nor does setOptions(): the rest of the list keeps the rules it started with.
+        $input = "a@b.com, c@\u{0430}pple.com, \"\"@d.com, e@a\u{200D}b.com, f@bbbb.com";
+        $results = [];
+        foreach ([false, true] as $swap) {
+            $parser = null;
+            $o = ParseOptions::rfc6531()->withDetectConfusableDomain(true)->withLengthLimits(new LengthLimits(64, 254, 12))
+                ->withLocalPartNormalizer(static function (string $l) use (&$parser, $swap): string {
+                    if ($swap) {
+                        /** @var Parse $parser */
+                        $parser->setOptions(new ParseOptions([], [','], true, new LengthLimits(64, 254, 3)));
+                    }
+
+                    return $l;
+                });
+            $parser = new Parse(null, $o);
+            $results[] = $parser->parseMultiple($input)->toArray();
+            $this->assertSame($swap, $parser->parseSingle('""@d.com')->invalidReasonCode === null);
+        }
+        $this->assertSame($results[0], $results[1]);
+    }
+
+    public function testParseInsideCallbackRaisesItsOwnDeprecation(): void
+    {
+        $parser = null;
+        $inner = false;
+        $parser = new Parse(null, ParseOptions::rfc5322()->withLocalPartNormalizer(static function (string $l) use (&$parser, &$inner): string {
+            if (!$inner) {
+                $inner = true;
+                /** @var Parse $parser */
+                $parser->parse('z@y.co', false);
+            }
+
+            return $l;
+        }));
+        $notices = [];
+        set_error_handler(static function (int $no, string $message) use (&$notices): bool {
+            $notices[] = $message;
+
+            return true;
+        });
+
+        try {
+            $parser->parseSingle('a@b.co');
+            $parser->parseSingle('a@b.co');
+        } finally {
+            restore_error_handler();
+        }
+        $this->assertCount(1, $notices);
+        $this->assertStringContainsString('Parse::parse() is deprecated', $notices[0]);
+    }
+
+    /** A run of spaces is scanned once, not once per space. */
+    public function testLongWhitespaceRunsAreLinear(): void
+    {
+        $spaces = str_repeat(' ', 50000);
+        $start = hrtime(true);
+        $this->assertFalse(self::single("a$spaces<a@b.co>")->invalid);
+        $this->assertFalse(self::single("<a@b.co$spaces>")->invalid);
+        $this->assertSame(['a@b.co'], self::valid("a@b.co$spaces,"));
+        // Quadratic scanning takes minutes here.
+        $this->assertLessThan(20.0, (hrtime(true) - $start) / 1e9);
     }
 }

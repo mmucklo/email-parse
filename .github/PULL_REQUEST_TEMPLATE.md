@@ -21,7 +21,7 @@
 
 - [ ] `composer test` passes (add/adjust tests — parser changes belong in `tests/testspec.yml`; edge cases as dedicated test methods)
 - [ ] `composer cs:check` and `composer stan` are clean (run `composer cs:fix` as needed)
-- [ ] `CHANGELOG.md` updated under `[Unreleased]` for any user-facing change
+- [ ] `CHANGELOG.md` updated, in the section of the next release, for any user-facing change
 - [ ] Parsing/validation changes cite the relevant **RFC section** in a code comment (e.g. RFC 5322 §3.2.4)
 - [ ] New public API is documented (docblock + a `docs/cookbook.md` recipe if user-facing)
 

@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<!-- Cognitive complexity, SonarSource's readability score: a nested condition costs more than a flat one. -->
+<ruleset name="cognitive">
+    <rule ref="../vendor/slevomat/coding-standard/SlevomatCodingStandard/Sniffs/Complexity/CognitiveSniff.php">
+        <properties>
+            <!-- Reported from this score on: SonarQube's default limit is 15 -->
+            <property name="warningThreshold" value="16"/>
+            <property name="errorThreshold" value="16"/>
+        </properties>
+    </rule>
+</ruleset>
