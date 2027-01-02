@@ -6,8 +6,7 @@ namespace Email;
  * Immutable value object representing a single parsed email address.
  *
  * Produced by {@see Parse::parseSingle()} and {@see Parse::parseMultiple()}.
- * Every field is also present in the legacy array output of {@see Parse::parse()};
- * callers preferring typed access with IDE autocomplete should use the new methods.
+ * toArray() returns the array shape of {@see Parse::parse()}.
  */
 final class ParsedEmailAddress implements \Stringable
 {
@@ -137,9 +136,7 @@ final class ParsedEmailAddress implements \Stringable
      */
     public function toJson(int $flags = 0): string
     {
-        $encoded = json_encode($this->toArray(), $flags | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-
-        return $encoded === false ? '{}' : $encoded;
+        return (string) json_encode($this->toArray(), $flags | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
     }
 
     /**
@@ -164,14 +161,23 @@ final class ParsedEmailAddress implements \Stringable
             return '';
         }
 
+        // localPartParsed keeps quoted-pairs escaped (RFC 5322 §3.2.4). A backslash
+        // is only legal inside a quoted-string, so decode every pair to recover the
+        // value before re-quoting; quoting the raw form would name another mailbox.
+        $localValue = self::decodeQuotedPairs($this->localPartParsed);
+
         // An empty local part is only valid as an empty quoted-string (`""@domain`);
         // rendering it bare would produce `@domain`, which is invalid.
-        if ($this->localPartParsed === '') {
+        if ($localValue === '') {
             $local = '""';
-        } elseif (self::isAtextDotAtom($this->localPartParsed)) {
-            $local = $this->localPartParsed;
+        } elseif (self::isAtextDotAtom($localValue, ($this->localPart[0] ?? '') !== '"')) {
+            $local = $localValue;
         } else {
-            $local = '"' . addcslashes($this->localPartParsed, '"\\') . '"';
+            $local = '"' . addcslashes($localValue, '"\\') . '"';
+            // Quotes must not push an obs-local-part (`a.`) past RFC 5321 §4.5.3.1.
+            if ((strlen($local) > 64 || strlen($local . '@' . $this->domainPart) > 254) && ($this->localPart[0] ?? '') !== '"') {
+                $local = $this->localPart;
+            }
         }
 
         $addrSpec = $local . '@' . $this->domainPart;
@@ -180,9 +186,16 @@ final class ParsedEmailAddress implements \Stringable
             return $addrSpec;
         }
 
-        $name = self::isPhraseAtoms($this->nameParsed)
+        // Unless validateDisplayNamePhrase is on, a display name may carry a bare
+        // backslash outside quotes, which is literal; decode only when every
+        // backslash sits inside a quoted-string.
+        $nameValue = self::hasUnquotedBackslash($this->name)
             ? $this->nameParsed
-            : '"' . addcslashes($this->nameParsed, '"\\') . '"';
+            : self::decodeQuotedPairs($this->nameParsed);
+
+        $name = self::isPhraseAtoms($nameValue)
+            ? $nameValue
+            : '"' . addcslashes($nameValue, '"\\') . '"';
 
         return $name . ' <' . $addrSpec . '>';
     }
@@ -199,28 +212,60 @@ final class ParsedEmailAddress implements \Stringable
         return $this->invalid ? '' : $this->simpleAddress;
     }
 
+    /** RFC 5322 §3.2.1 quoted-pair: a backslash followed by any character stands for that character. */
+    private static function decodeQuotedPairs(string $s): string
+    {
+        return str_contains($s, '\\') ? (string) preg_replace('/\\\\(.)/s', '$1', $s) : $s;
+    }
+
+    /** True when $raw has a backslash outside any quoted-string. */
+    private static function hasUnquotedBackslash(string $raw): bool
+    {
+        $inQuote = false;
+        $len = strlen($raw);
+        for ($i = 0; $i < $len; $i++) {
+            $c = $raw[$i];
+            if ($c === '\\') {
+                if (!$inQuote) {
+                    return true;
+                }
+                $i++;
+            } elseif ($c === '"') {
+                $inQuote = !$inQuote;
+            }
+        }
+
+        return false;
+    }
+
     /**
      * True when the string conforms to RFC 5322 §3.2.3 dot-atom-text
-     * (1*atext *("." 1*atext)) — i.e. can appear unquoted in an addr-spec.
+     * (1*atext *("." 1*atext), atext per RFC 6532 §3.2) — i.e. can appear
+     * unquoted in an addr-spec. The parser refuses a leading `/` or `|` outside quotes,
+     * and takes ZWNJ and ZWJ there only with some options: $joiners tells whether it did.
      */
-    private static function isAtextDotAtom(string $s): bool
+    private static function isAtextDotAtom(string $s, bool $joiners): bool
     {
-        return (bool) preg_match(
-            "/^[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~]+(?:\\.[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~]+)*\$/",
-            $s,
-        );
+        // RFC 6532 §3.2: atext includes UTF8-non-ascii, as far as the parser accepts
+        // it unquoted.
+        if (preg_match('/[^\x00-\x7F]/', $s) && preg_match(ParseContext::notAtext($joiners), $s) !== 0) {
+            return false;
+        }
+
+        $atext = ParseContext::ATEXT_CLASS . '\x80-\xFF';
+
+        return (bool) preg_match("/^(?![\\/|])[{$atext}]+(?:\\.[{$atext}]+)*\$/D", $s);
     }
 
     /**
      * True when the string is a sequence of RFC 5322 §3.2.5 phrase atoms —
      * atext runs separated by single spaces — meaning no display-name quoting
-     * is required.
+     * is required. The parser refuses a leading `/` or `|` outside quotes.
      */
     private static function isPhraseAtoms(string $s): bool
     {
-        return (bool) preg_match(
-            "/^[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~]+(?:[ \\t]+[A-Za-z0-9!#\$%&'*+\\-\\/=?^_`{|}~]+)*\$/",
-            $s,
-        );
+        $atext = ParseContext::ATEXT_CLASS;
+
+        return (bool) preg_match("/^(?![\\/|])[{$atext}]+(?:[ \\t]+[{$atext}]+)*\$/D", $s);
     }
 }

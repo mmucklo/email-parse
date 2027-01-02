@@ -5,31 +5,25 @@ namespace Email;
 class ParseOptions
 {
     /** @var array<string, bool> */
-    private array $bannedChars = [];
+    public readonly array $bannedChars;
     /** @var array<string, bool> */
-    private array $separators = [];
-    private bool $useWhitespaceAsSeparator;
-    private LengthLimits $lengthLimits;
+    public readonly array $separators;
+    public readonly bool $useWhitespaceAsSeparator;
+    public readonly LengthLimits $lengthLimits;
     /**
      * Whitespace characters treated as insignificant (folding/separators in
      * multi-address mode; trimmable). A whitespace character outside this set is
-     * an invalid character. In single-address parsing, CR and LF are always
-     * rejected regardless of this set — a lone addr-spec has no line endings.
+     * an invalid character. In single-address parsing, CR and LF count only as part
+     * of a fold (CRLF before a space or tab, RFC 5322 §2.2.3), unless
+     * trimSingleAddressWhitespace is on.
      *
      * @var array<string, bool>
      */
-    private array $allowedWhitespace = [];
+    public readonly array $allowedWhitespace;
 
     /**
-     * Construct a parser configuration.
-     *
-     * The first four positional parameters preserve the v2.x / v3.0 signature for
-     * backward compatibility. The 15 rule properties following them are readonly
-     * (PHP 8.1) — mutate via the `withX()` fluent builders, which return new
-     * instances with the change applied.
-     *
-     * Default values match legacy (v2.x) parser behavior so `new ParseOptions()`
-     * preserves existing call sites.
+     * The defaults are the behavior of v2.x. Presets such as rfc5322() follow an RFC,
+     * and `withX()` returns a copy with one option changed.
      *
      * @param array<string>     $bannedChars
      * @param array<string>     $separators
@@ -37,24 +31,31 @@ class ParseOptions
      * @param LengthLimits|null $lengthLimits       Email length limits; RFC defaults when null.
      *
      * @param bool              $allowUtf8LocalPart        Allow UTF-8 in local-part (RFC 6531 §3.3, 6532 §3.2).
-     * @param bool              $allowObsLocalPart         Allow obs-local-part (RFC 5322 §4.4): leading/trailing/consecutive dots.
+     * @param bool              $allowObsLocalPart         Allow obs-local-part (RFC 5322 §4.4: `"a".b`), and leading, trailing and consecutive dots, which no RFC allows.
      * @param bool              $allowQuotedString         Allow quoted-string local-part (RFC 5322 §3.2.4, 5321 §4.1.2).
-     * @param bool              $validateQuotedContent     Validate qtext/quoted-pair rules in quoted strings.
+     * @param bool              $validateQuotedContent     Validate quoted strings by RFC 5321 §4.1.2: qtext/quoted-pair rules, and a quoted string must be the whole local part (`"a".b` is rejected unless allowObsLocalPart).
      * @param bool              $rejectEmptyQuotedLocalPart Reject `""@domain` (RFC 5321 EID 5414).
      * @param bool              $allowUtf8Domain           Allow U-label domains (RFC 6531 §3.3, 5890/5891).
      * @param bool              $allowDomainLiteral        Allow `[IP]` / `[IPv6:addr]` (RFC 5321 §4.1.3).
      * @param bool              $requireFqdn               Require fully-qualified domain name (RFC 5321 §2.3.5).
      * @param bool              $validateIpGlobalRange     Validate IP literals are in the global range.
      * @param bool              $rejectC0Controls          Reject C0 control chars U+0000-U+001F (RFC 5321 §4.1.2).
-     * @param bool              $rejectC1Controls          Reject C1 control chars U+0080-U+009F (RFC 6530 §10.1, 6532 §3.2).
-     * @param bool              $applyNfcNormalization     Apply NFC Unicode normalization (RFC 6532 §3.1).
+     * @param bool              $rejectC1Controls          Reject C1 control chars U+0080-U+009F (RFC 6530 §10.1).
+     * @param bool              $applyNfcNormalization     Apply NFC Unicode normalization (RFC 6532 §3.1). Also accepts the invisible joiners U+200C and U+200D in an unquoted local part, as some scripts need them.
      * @param bool              $enforceLengthLimits       Enforce RFC 5321 §4.5.3.1 length limits.
      * @param bool              $includeDomainAscii        Emit punycode domain in output.
      * @param bool              $validateDisplayNamePhrase Enforce RFC 5322 §3.2.5 phrase syntax for unquoted display names (atext + WSP only).
-     * @param bool              $strictIdna                Apply full IDNA2008 conformance on U-label domains (CONTEXTJ/O, Bidi rule, STD3, nontransitional mapping).
+     * @param bool              $strictIdna                Apply full IDNA2008 conformance on U-label domains (CONTEXTJ, Bidi rule, STD3, nontransitional mapping).
      * @param bool              $allowObsRoute             Accept RFC 5322 §4.4 obs-route source-route prefix inside angle-addr (e.g. `<@host1,@host2:user@host3>`); the route is captured and the real addr-spec is used ("accept and discard" per spec).
+     * @param bool              $trimSingleAddressWhitespace Trim line breaks around a single address too, not only spaces and tabs.
+     * @param bool              $strictMultiWhitespace     In a list, do not absorb whitespace inside an address (`local @domain`).
+     * @param bool              $rejectTrailingDot         Reject `user@example.com.` instead of dropping the dot (RFC 5321 §4.1.2 Domain has none).
      * @param bool              $detectConfusableDomain    Flag mixed-script / confusable (homograph) domains via the intl Spoofchecker — e.g. `аpple.com` with a Cyrillic `а`. Security policy, not RFC validity: the address stays valid; the result carries `domainIsSuspicious = true`. Single-script international domains (e.g. `почта.рф`) are not flagged.
      * @param ?\Closure         $localPartNormalizer       Optional callback `fn(string $localPart, string $domain): string` invoked after local-part validation succeeds. The returned string replaces `local_part_parsed` in the output (and is re-quoted if needed). Typical uses: Gmail dot-insensitivity, `+tag` plus-addressing.
+     * @param bool              $allowNameWithoutAngleAddr Accept a display name with no angle-addr (`John j@x.com`). RFC 5322 §3.4 name-addr requires `<…>`.
+     * @param bool              $separatorEndsDomainLiteral After an error in a list, let a separator inside `[…]` end the bad entry. RFC 5322 §3.4.1 makes it content, so it is off in every preset.
+     * @param bool              $allowTextAfterAddress     Let parseSingle() ignore text after the address (`a@b.com text`). 3.x did.
+     * @param string|null       $lineBreakReplacement      What an accidental line break becomes: `' '` if it is between words, `''` if it is inside one (`user@exam\nple.com`). Null refuses it, except where whitespace separates addresses.
      */
     public function __construct(
         array $bannedChars = [],
@@ -84,23 +85,46 @@ class ParseOptions
         public readonly bool $rejectTrailingDot = false,
         public readonly bool $detectConfusableDomain = false,
         public readonly ?\Closure $localPartNormalizer = null,
+        public readonly bool $allowNameWithoutAngleAddr = true,
+        public readonly bool $separatorEndsDomainLiteral = false,
+        public readonly bool $allowTextAfterAddress = false,
+        public readonly ?string $lineBreakReplacement = null,
     ) {
+        if (!in_array($lineBreakReplacement, [null, '', ' '], true)) {
+            throw new \InvalidArgumentException("The line break replacement must be null, '' or ' '.");
+        }
+        // Build the character lookup maps once and assign to the readonly
+        // properties (readonly forbids the incremental $this->x[$k] = ... writes).
+        $bannedMap = [];
         foreach ($bannedChars as $char) {
-            $this->bannedChars[$char] = true;
+            $bannedMap[$char] = true;
         }
+        $this->bannedChars = $bannedMap;
+
+        $separatorMap = [];
         foreach ($separators as $sep) {
-            $this->separators[$sep] = true;
+            $separatorMap[$sep] = true;
         }
+        $this->separators = $separatorMap;
+
         $this->useWhitespaceAsSeparator = $useWhitespaceAsSeparator;
         $this->lengthLimits = $lengthLimits ?? LengthLimits::createDefault();
+
+        $whitespaceMap = [];
         foreach ($allowedWhitespace as $ws) {
-            $this->allowedWhitespace[$ws] = true;
+            $whitespaceMap[$ws] = true;
         }
+        $this->allowedWhitespace = $whitespaceMap;
     }
 
-    /** @return array<string, bool> */
+    /**
+     * @deprecated 4.0 Read the public readonly `$allowedWhitespace` property directly. Removed in 5.0.
+     * @return array<string, bool>
+     */
     public function getAllowedWhitespace(): array
     {
+        trigger_deprecation('mmucklo/email-parse', '4.0', 'ParseOptions::getAllowedWhitespace() is deprecated, read the $allowedWhitespace property instead. It is removed in 5.0.');
+
         return $this->allowedWhitespace;
     }
 
@@ -129,6 +153,8 @@ class ParseOptions
             applyNfcNormalization: false,
             enforceLengthLimits: true,
             includeDomainAscii: false,
+            rejectTrailingDot: true,
+            allowNameWithoutAngleAddr: false,
         );
     }
 
@@ -157,18 +183,17 @@ class ParseOptions
             enforceLengthLimits: true,
             includeDomainAscii: true,
             strictIdna: true,
+            rejectTrailingDot: true,
+            allowNameWithoutAngleAddr: false,
         );
     }
 
     /**
      * RFC 5322 addr-spec — recommended default for new code.
      *
-     * Enforces dot-atom local-part structure per §3.2.3 (`1*atext *("." 1*atext)`):
-     * a leading, trailing, or consecutive dot is rejected. This matches the actual
-     * obs-local-part ABNF (§4.4: `word *("." word)`, words non-empty) — obs-local-part
-     * never permitted empty words either. For the maximally permissive dot placement
-     * some legacy systems emit, use rfc2822() or `->withAllowObsLocalPart(true)`.
-     * ASCII only; no UTF-8 in local-part or domain.
+     * ASCII only, except in names. A leading, trailing or doubled dot is rejected (§3.2.3 dot-atom; the
+     * words of a §4.4 obs-local-part are not empty either). rfc2822() and
+     * `->withAllowObsLocalPart(true)` accept them.
      */
     public static function rfc5322(): self
     {
@@ -188,15 +213,16 @@ class ParseOptions
             enforceLengthLimits: true,
             includeDomainAscii: false,
             allowObsRoute: true,
+            rejectTrailingDot: true,
+            allowNameWithoutAngleAddr: false,
         );
     }
 
     /**
      * RFC 2822 — maximum compatibility with older software.
      *
-     * Like rfc5322() but also permits C0 controls, which were not explicitly
-     * prohibited by RFC 2822. Use only when accepting addresses from very old
-     * or non-conforming systems.
+     * Like rfc5322(), but accepts dots anywhere in the local part, C0 controls, a
+     * trailing dot after the domain, and a name without angle brackets.
      */
     public static function rfc2822(): self
     {
@@ -220,12 +246,6 @@ class ParseOptions
     }
 
     // ===== Fluent builders =====
-    //
-    // The readonly rule properties cannot be reassigned. Each `withX()` method
-    // returns a new ParseOptions instance with the single field replaced and
-    // every other field preserved. The four non-readonly state fields
-    // (bannedChars, separators, useWhitespaceAsSeparator, lengthLimits) also
-    // have `withX()` builders for symmetry; they will become readonly in v4.0.
 
     /** @param array<string> $bannedChars */
     public function withBannedChars(array $bannedChars): self
@@ -365,6 +385,35 @@ class ParseOptions
         return $this->cloneWith(['allowObsRoute' => $value]);
     }
 
+    /** @psalm-api */
+    public function withAllowNameWithoutAngleAddr(bool $value): self
+    {
+        return $this->cloneWith(['allowNameWithoutAngleAddr' => $value]);
+    }
+
+    /** @psalm-api */
+    public function withSeparatorEndsDomainLiteral(bool $value): self
+    {
+        return $this->cloneWith(['separatorEndsDomainLiteral' => $value]);
+    }
+
+    /** @psalm-api */
+    public function withAllowTextAfterAddress(bool $value): self
+    {
+        return $this->cloneWith(['allowTextAfterAddress' => $value]);
+    }
+
+    /**
+     * Patch accidental line breaks: `' '` puts a space there, `''` joins the text.
+     * `''` does not join a line to an address that looks complete.
+     *
+     * @psalm-api
+     */
+    public function withLineBreakReplacement(?string $value): self
+    {
+        return $this->cloneWith(['lineBreakReplacement' => $value]);
+    }
+
     /**
      * Supply a local-part normalizer callback, or `null` to clear any current one.
      *
@@ -428,80 +477,57 @@ class ParseOptions
             localPartNormalizer:        array_key_exists('localPartNormalizer', $overrides)
                 ? $overrides['localPartNormalizer']
                 : $this->localPartNormalizer,
+            allowNameWithoutAngleAddr:  $get('allowNameWithoutAngleAddr', $this->allowNameWithoutAngleAddr),
+            separatorEndsDomainLiteral: $get('separatorEndsDomainLiteral', $this->separatorEndsDomainLiteral),
+            allowTextAfterAddress:      $get('allowTextAfterAddress', $this->allowTextAfterAddress),
+            lineBreakReplacement:       array_key_exists('lineBreakReplacement', $overrides)
+                ? $overrides['lineBreakReplacement']
+                : $this->lineBreakReplacement,
         );
     }
 
-    // ===== Legacy deprecated setters =====
-    //
-    // These remain as mutating setters for the four non-readonly state fields
-    // only. They continue to work for v2.x callers; they will be removed in v4.0.
+    // ===== Deprecated getters, removed in v5.0; getMax*Length() stay =====
 
     /**
-     * @deprecated v3.0 — Use constructor param or withBannedChars(). Removed in v4.0.
-     * @param array<string> $bannedChars
+     * @deprecated 4.0 Read the public readonly `$bannedChars` property directly. Removed in 5.0.
+     * @return array<string, bool>
      */
-    public function setBannedChars(array $bannedChars): void
-    {
-        $this->bannedChars = [];
-        foreach ($bannedChars as $char) {
-            $this->bannedChars[$char] = true;
-        }
-    }
-
-    /** @return array<string, bool> */
     public function getBannedChars(): array
     {
+        trigger_deprecation('mmucklo/email-parse', '4.0', 'ParseOptions::getBannedChars() is deprecated, read the $bannedChars property instead. It is removed in 5.0.');
+
         return $this->bannedChars;
     }
 
     /**
-     * @deprecated v3.0 — Use constructor param or withSeparators(). Removed in v4.0.
-     * @param array<string> $separators
+     * @deprecated 4.0 Read the public readonly `$separators` property directly. Removed in 5.0.
+     * @return array<string, bool>
      */
-    public function setSeparators(array $separators): void
-    {
-        $this->separators = [];
-        foreach ($separators as $sep) {
-            $this->separators[$sep] = true;
-        }
-    }
-
-    /** @return array<string, bool> */
     public function getSeparators(): array
     {
+        trigger_deprecation('mmucklo/email-parse', '4.0', 'ParseOptions::getSeparators() is deprecated, read the $separators property instead. It is removed in 5.0.');
+
         return $this->separators;
     }
 
-    /** @deprecated v3.0 — Use constructor param or withUseWhitespaceAsSeparator(). Removed in v4.0. */
-    public function setUseWhitespaceAsSeparator(bool $value): void
-    {
-        $this->useWhitespaceAsSeparator = $value;
-    }
-
+    /**
+     * @deprecated 4.0 Read the public readonly `$useWhitespaceAsSeparator` property directly. Removed in 5.0.
+     */
     public function getUseWhitespaceAsSeparator(): bool
     {
+        trigger_deprecation('mmucklo/email-parse', '4.0', 'ParseOptions::getUseWhitespaceAsSeparator() is deprecated, read the $useWhitespaceAsSeparator property instead. It is removed in 5.0.');
+
         return $this->useWhitespaceAsSeparator;
     }
 
-    /** @deprecated v3.0 — Use constructor param or withLengthLimits(). Removed in v4.0. */
-    public function setLengthLimits(LengthLimits $limits): void
-    {
-        $this->lengthLimits = $limits;
-    }
-
+    /**
+     * @deprecated 4.0 Read the public readonly `$lengthLimits` property directly. Removed in 5.0.
+     */
     public function getLengthLimits(): LengthLimits
     {
-        return $this->lengthLimits;
-    }
+        trigger_deprecation('mmucklo/email-parse', '4.0', 'ParseOptions::getLengthLimits() is deprecated, read the $lengthLimits property instead. It is removed in 5.0.');
 
-    /** @deprecated v3.0 — Construct a new LengthLimits and pass it. Removed in v4.0. */
-    public function setMaxLocalPartLength(int $value): void
-    {
-        $this->lengthLimits = new LengthLimits(
-            $value,
-            $this->lengthLimits->maxTotalLength,
-            $this->lengthLimits->maxDomainLabelLength,
-        );
+        return $this->lengthLimits;
     }
 
     public function getMaxLocalPartLength(): int
@@ -509,29 +535,9 @@ class ParseOptions
         return $this->lengthLimits->maxLocalPartLength;
     }
 
-    /** @deprecated v3.0 — Construct a new LengthLimits and pass it. Removed in v4.0. */
-    public function setMaxTotalLength(int $value): void
-    {
-        $this->lengthLimits = new LengthLimits(
-            $this->lengthLimits->maxLocalPartLength,
-            $value,
-            $this->lengthLimits->maxDomainLabelLength,
-        );
-    }
-
     public function getMaxTotalLength(): int
     {
         return $this->lengthLimits->maxTotalLength;
-    }
-
-    /** @deprecated v3.0 — Construct a new LengthLimits and pass it. Removed in v4.0. */
-    public function setMaxDomainLabelLength(int $value): void
-    {
-        $this->lengthLimits = new LengthLimits(
-            $this->lengthLimits->maxLocalPartLength,
-            $this->lengthLimits->maxTotalLength,
-            $value,
-        );
     }
 
     public function getMaxDomainLabelLength(): int

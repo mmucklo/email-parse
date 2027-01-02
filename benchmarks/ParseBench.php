@@ -85,6 +85,22 @@ class ParseBench
         $this->legacy->parseMultiple('a@a.com, b@b.com, c@c.com, d@d.com, e@e.com, f@f.com, g@g.com, h@h.com, i@i.com, j@j.com');
     }
 
+    /**
+     * Addresses of ordinary length, with and without names.
+     *
+     * @Subject
+     */
+    public function benchBatch10Mixed(): void
+    {
+        $this->legacy->parseMultiple(
+            '"John Doe" <john.doe@example.com>, jane.smith@example.org, '
+            . 'Bob Jones <bob@mail.example.net>, sales@example.com, '
+            . '"Lee, Ann" <ann.lee@example.org>, support@example.net, '
+            . 'Maria Garcia <maria.garcia@example.com>, dev-team@lists.example.org, '
+            . 'tom.brown@example.com, "Kim Park" <kim@example.net>'
+        );
+    }
+
     /** @Subject */
     public function benchBatch100StreamCount(): void
     {

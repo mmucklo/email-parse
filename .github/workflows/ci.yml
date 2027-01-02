@@ -10,7 +10,6 @@ jobs:
   tests:
     name: Tests (PHP ${{ matrix.php-version }})
     runs-on: ubuntu-latest
-    continue-on-error: ${{ matrix.experimental }}
     strategy:
       fail-fast: false
       matrix:
@@ -20,22 +19,14 @@ jobs:
           - '8.3'
           - '8.4'
           - '8.5'
-        experimental:
-          - false
-        # PHP 8.6 is not yet released (stable ~Nov 2026); test against nightly
-        # builds so removed/deprecated functions surface early, but allow it to
-        # fail — nightly breakage and PHPUnit 9.6's own deprecations must not
-        # block PRs.
-        include:
-          - php-version: '8.6'
-            experimental: true
+          - '8.6'
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
       - name: Setup PHP
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: ${{ matrix.php-version }}
           extensions: mbstring, intl
@@ -55,10 +46,13 @@ jobs:
           key: ${{ runner.os }}-composer-${{ matrix.php-version }}-${{ hashFiles('**/composer.lock') }}
           restore-keys: ${{ runner.os }}-composer-${{ matrix.php-version }}-
 
-      # Dev dependencies may not yet declare support for the unreleased PHP 8.6;
-      # ignore only the php upper-bound so the suite can still run there.
+      # Psalm 6 has no release for PHP 8.6, and this job does not run it.
+      - name: Remove Psalm
+        if: matrix.php-version == '8.6'
+        run: composer remove --dev --no-update vimeo/psalm
+
       - name: Install dependencies
-        run: composer install --prefer-dist --no-progress ${{ matrix.experimental && '--ignore-platform-req=php+' || '' }}
+        run: composer install --prefer-dist --no-progress
 
       - name: Run test suite
         run: bin/phpunit
@@ -72,25 +66,77 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup PHP
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.2'
           extensions: mbstring, intl
           coverage: xdebug
 
       - name: Install dependencies
-        run: composer install --prefer-dist --no-progress --no-suggest
+        run: composer install --prefer-dist --no-progress
 
       - name: Run test suite with coverage
+        # Pin an arbitrary SEED so coverage is deterministic: PropertyTest fuzzes
+        # from a time-based seed by default, which makes the measured line count
+        # (and the Codecov delta) jitter run-to-run. The value is chosen for
+        # reproducibility only, not to maximize the number. The 8.1–8.6 test jobs
+        # stay unseeded so they keep fuzzing across the matrix.
+        env:
+          SEED: '1'
         run: bin/phpunit --coverage-clover=coverage.xml --coverage-text
 
+      - name: Report complexity and CRAP score per method
+        run: php tools/quality.php --coverage=coverage.xml >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@0fb7174895f61a3b6b78fc075e0cd60383518dac # v5.5.5
         with:
           files: ./coverage.xml
           fail_ci_if_error: false
           token: ${{ secrets.CODECOV_TOKEN }}
           verbose: true
+
+      - name: Keep the coverage report for SonarQube
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage
+          path: coverage.xml
+          if-no-files-found: error
+          retention-days: 1
+
+  sonarqube:
+    name: SonarQube Cloud
+    needs: coverage
+    runs-on: ubuntu-latest
+    # GitHub gives pull requests from forks no OIDC token.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # A job of its own: no other step can ask for the token.
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # new code is dated with git blame
+
+      - name: Fetch the coverage report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage
+
+      # Secretless analysis: a short-lived token, nothing stored.
+      - name: Authenticate
+        id: auth
+        uses: SonarSource/sonarqube-auth-action@b372e2c2930aadfcc4f4399446da1e12772709ad # v1.2.0
+        with:
+          export-env: false
+
+      - name: Scan
+        uses: SonarSource/sonarqube-scan-action@df8fcbf68e4d0aa897a60b23717c13dec6bfe079 # v9.0.0
+        env:
+          SONAR_TOKEN: ${{ steps.auth.outputs.sonar-token }}
 
   code-style:
     name: Code Style (PHP CS Fixer)
@@ -101,14 +147,14 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup PHP
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.2'
           extensions: mbstring, intl
           coverage: none
 
       - name: Install dependencies
-        run: composer install --prefer-dist --no-progress --no-suggest
+        run: composer install --prefer-dist --no-progress
 
       - name: Run PHP CS Fixer
         run: bin/php-cs-fixer fix --dry-run --diff --verbose
@@ -122,14 +168,14 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup PHP
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.2'
           extensions: mbstring, intl
           coverage: none
 
       - name: Install dependencies
-        run: composer install --prefer-dist --no-progress --no-suggest
+        run: composer install --prefer-dist --no-progress
 
       - name: Run PHPStan
         run: bin/phpstan analyse --memory-limit=512M --error-format=github
@@ -144,17 +190,43 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Setup PHP
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.2'
           extensions: mbstring, intl
           coverage: none
 
       - name: Install dependencies
-        run: composer install --prefer-dist --no-progress --no-suggest
+        run: composer install --prefer-dist --no-progress
 
       - name: Run Psalm
         run: bin/psalm --memory-limit=512M --output-format=github
+
+  quality:
+    name: Code Quality (PHPMD, phpcpd)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: '8.4' # phpcpd needs 8.4
+          extensions: mbstring, intl
+          coverage: none
+
+      - name: Install dependencies
+        run: composer install --prefer-dist --no-progress
+
+      - name: Complexity, size and bug-prone patterns
+        run: composer quality
+
+      - name: Duplicated code
+        run: |
+          composer global require --no-progress systemsdk/phpcpd:9.3.0
+          "$(composer global config bin-dir --absolute --quiet)/phpcpd" --min-lines 5 --min-tokens 50 src
 
   benchmarks:
     name: Benchmarks (vs base)
@@ -171,7 +243,7 @@ jobs:
           fetch-depth: 0 # need the base commit to benchmark against
 
       - name: Setup PHP
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.3'
           extensions: mbstring, intl

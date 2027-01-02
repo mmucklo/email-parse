@@ -1,0 +1,20 @@
+{
+    "Parse::finishInput CyclomaticComplexity": 14,
+    "Parse::handleAddressWhitespace CyclomaticComplexity": 15,
+    "Parse::handleStateAddress CognitiveComplexity": 16,
+    "Parse::handleStateAddress CyclomaticComplexity": 16,
+    "Parse::handleStateAddress NPathComplexity": 486,
+    "Parse::handleStateQuote CyclomaticComplexity": 13,
+    "Parse::handleWhitespaceBeforeComment CyclomaticComplexity": 12,
+    "Parse::parseCharacters CyclomaticComplexity": 11,
+    "Parse::quotedContentError CyclomaticComplexity": 11,
+    "Parse::resumeWord CyclomaticComplexity": 11,
+    "Parse::routeCloses CyclomaticComplexity": 11,
+    "Parse::validateDomain CyclomaticComplexity": 12,
+    "Parse::validateIpGlobalRange CyclomaticComplexity": 11,
+    "Parse::validateIpGlobalRange IfStatementAssignment": 1,
+    "Parse::validateQuotedLocalPart CyclomaticComplexity": 11,
+    "Parse::validateQuotedLocalPart NPathComplexity": 240,
+    "Parse::validateUnquotedLocalPart CyclomaticComplexity": 14,
+    "Parse::validateUnquotedLocalPart NPathComplexity": 1152
+}
