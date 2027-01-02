@@ -53,13 +53,36 @@ class Parse implements LoggerAwareInterface
         "\x19" => true, "\x1a" => true, "\x1b" => true, "\x1c" => true, "\x1d" => true, "\x1e" => true, "\x1f" => true, "\x7f" => true,
     ];
 
+    /** What is not plain text in a quoted-string (RFC 5322 §3.2.4). */
+    private const QUOTED_SPECIALS = self::C0_CONTROLS + ['"' => true, '\\' => true];
+
     /** What starts or ends a stretch in which a separator is content. */
     private const SKIP_OPENERS = ['"' => true, '(' => true, '[' => true, ']' => true];
 
     private const COMMENT_NESTING = ['(' => 1, ')' => -1];
 
+    /** What an addr-spec of two dot-atoms is made of (RFC 5322 §3.4.1). */
+    private const ADDR_SPEC_TEXT = self::ATEXT + ['.' => true, '@' => true];
+
+    /** dot-atom-text (RFC 5322 §3.2.3). */
+    private const DOT_ATOM_TEXT = '[' . ParseContext::ATEXT_CLASS . ']++(?:\.[' . ParseContext::ATEXT_CLASS . ']++)*+';
+
+    private const DOMAIN_TEXT = '/\G' . self::DOT_ATOM_TEXT . '/';
+
+    /** dot-atom "@" dot-atom (RFC 5322 §3.4.1). */
+    private const ADDR_SPEC = '/\G(' . self::DOT_ATOM_TEXT . ')@(' . self::DOT_ATOM_TEXT . ')/';
+
     /** What means the same anywhere in a source route: atext, and what joins its domains (RFC 5322 §4.4). */
-    private const ROUTE_TEXT = self::ATEXT + ['.' => true, '@' => true, ',' => true];
+    private const ROUTE_TEXT = self::ADDR_SPEC_TEXT + [',' => true];
+
+    /** An unquoted ASCII local part. */
+    private const DOT_ATOM = '/^' . self::DOT_ATOM_TEXT . '$/D';
+
+    /** The same with UTF8-non-ascii (RFC 6531 §3.3). */
+    private const UTF8_DOT_ATOM = '/^[' . ParseContext::ATEXT_CLASS . '\x{80}-\x{10FFFF}]++(?:\.[' . ParseContext::ATEXT_CLASS . '\x{80}-\x{10FFFF}]++)*+$/uD';
+
+    /** LDH labels (RFC 5321 §4.1.2 Domain). */
+    private const HOST_NAME = '/^(?!-)[a-zA-Z0-9\-]++(?<!-)(?:\.(?!-)[a-zA-Z0-9\-]++(?<!-))*+$/D';
 
     /** The full set of whitespace characters, as a lookup map (RFC 5234 WSP + CR/LF). */
     private const WHITESPACE = [' ' => true, "\t" => true, "\r" => true, "\n" => true];
@@ -262,9 +285,12 @@ class Parse implements LoggerAwareInterface
 
         // A truncated UTF-8 sequence must not take the delimiter after it along, so
         // malformed input is split with every stray byte on its own.
-        $malformed = in_array(strtoupper($encoding), ['UTF-8', 'UTF8'], true) && !mb_check_encoding($emails, 'UTF-8');
+        $isUtf8 = in_array(strtoupper($encoding), ['UTF-8', 'UTF8'], true);
+        $isValid = $isUtf8 && mb_check_encoding($emails, 'UTF-8');
+        $malformed = $isUtf8 !== $isValid;
         $chars = $this->splitCharacters($emails, $encoding, $malformed);
-        $ctx = $this->createContext($emails, $multiple, $chars);
+        $ascii = $this->toSingleBytes($chars, $isValid ? $emails : null);
+        $ctx = $this->createContext($emails, $multiple, $chars, $ascii, $malformed);
 
         $outer = $this->runningOptions;
         $this->runningOptions = $ctx->options;
@@ -364,7 +390,7 @@ class Parse implements LoggerAwareInterface
      *
      * @param array<int, string> $chars
      */
-    private function createContext(string $emails, bool $multiple, array $chars): ParseContext
+    private function createContext(string $emails, bool $multiple, array $chars, string $ascii, bool $malformed): ParseContext
     {
         // In single-address mode CR and LF count only in a fold, unless
         // trimSingleAddressWhitespace allows them.
@@ -378,6 +404,8 @@ class Parse implements LoggerAwareInterface
             ParserState::TRIM,
             ParserState::START,
             $chars,
+            $ascii,
+            $malformed,
             count($chars),
             $multiple,
             $emails,
@@ -425,6 +453,26 @@ class Parse implements LoggerAwareInterface
         }
 
         return $i;
+    }
+
+    /**
+     * The characters with one byte each, 0x80 for any longer one.
+     *
+     * @param array<int, string> $chars
+     * @param string|null        $utf8  the same as valid UTF-8, if it is that
+     */
+    private function toSingleBytes(array $chars, ?string $utf8): string
+    {
+        if (null !== $utf8) {
+            return strlen($utf8) === count($chars) ? $utf8 : (string) preg_replace('/[\xC2-\xF4][\x80-\xBF]+/', "\x80", $utf8);
+        }
+        foreach ($chars as $i => $char) {
+            if (isset($char[1])) {
+                $chars[$i] = "\x80";
+            }
+        }
+
+        return implode('', $chars);
     }
 
     /**
@@ -834,7 +882,7 @@ class Parse implements LoggerAwareInterface
     }
 
     /**
-     * An atom (RFC 5322 §3.2.3), read to its end at once.
+     * An atom (RFC 5322 §3.2.3), or a whole addr-spec that starts with it, read to its end at once.
      *
      * @return int offset of its last character
      */
@@ -852,6 +900,12 @@ class Parse implements LoggerAwareInterface
             return $i;
         }
 
+        return $this->readAddrSpec($ctx, $i) ?? $this->readAtom($ctx, $curChar, $i);
+    }
+
+    /** @return int offset of its last character */
+    private function readAtom(ParseContext $ctx, string $curChar, int $i): int
+    {
         $rest = '';
         if (!$ctx->invalid) {
             // Up to a separator or a banned character.
@@ -876,6 +930,35 @@ class Parse implements LoggerAwareInterface
         }
 
         return $i;
+    }
+
+    /**
+     * `local@domain`, or the domain alone, in one step, with the result of reading it character by character.
+     *
+     * @return int|null offset of its last character, null if it must be read that way
+     */
+    private function readAddrSpec(ParseContext $ctx, int $i): ?int
+    {
+        $isDomain = ParserState::DOMAIN === $ctx->subState;
+        if ($ctx->invalid || !($isDomain ? $this->isDomainStart($ctx) : $this->isAddressStart($ctx))
+            || preg_match($isDomain ? self::DOMAIN_TEXT : self::ADDR_SPEC, $ctx->ascii, $matches, 0, $i) !== 1) {
+            return null;
+        }
+        $text = $matches[0];
+        $ctx->addrSpecStops ??= implode('', array_keys(array_intersect_key($ctx->separators + $ctx->bannedChars, self::ADDR_SPEC_TEXT)));
+        if (strcspn($text, $ctx->addrSpecStops) !== strlen($text)) {
+            return null;
+        }
+        if (isset($matches[1], $matches[2])) {
+            $ctx->localPartParsed = $matches[1];
+            $ctx->domain = $matches[2];
+            $ctx->subState = ParserState::DOMAIN;
+        } else {
+            $ctx->domain = $text;
+        }
+        $ctx->originalAddress .= substr($text, 1); // the first character is there
+
+        return $i + strlen($text) - 1;
     }
 
     private function isAddressStart(ParseContext $ctx): bool
@@ -992,12 +1075,11 @@ class Parse implements LoggerAwareInterface
         // last answer holds for them too, and no stretch is scanned twice.
         if ($i < $ctx->quoteStart || $i >= $ctx->quoteEnd) {
             $ctx->quoteStart = $i;
-            for ($end = $i + 1; $end < $ctx->len && '"' !== $ctx->chars[$end]; ++$end) {
-                if ('\\' === $ctx->chars[$end]) {
-                    ++$end;
-                }
+            $end = $i + 1;
+            while ('\\' === ($ctx->chars[$end += strcspn($ctx->ascii, '"\\', $end)] ?? '')) {
+                $end = min($end + 2, $ctx->len);
             }
-            $ctx->quoteEnd = min($end, $ctx->len);
+            $ctx->quoteEnd = $end;
         }
 
         return $ctx->quoteEnd;
@@ -1613,8 +1695,8 @@ class Parse implements LoggerAwareInterface
         }
         // Plain text runs to the next special character in one step.
         $text = '';
-        if (!$ctx->quoteEscaped) {
-            while (isset(self::ATEXT[$next = $ctx->chars[$i + 1] ?? '']) || ' ' === $next) {
+        if (!$ctx->quoteEscaped && !$ctx->malformed) {
+            while (!isset(self::QUOTED_SPECIALS[$next = $ctx->chars[$i + 1] ?? '"'])) {
                 $text .= $next;
                 ++$i;
             }
@@ -1659,15 +1741,7 @@ class Parse implements LoggerAwareInterface
     private function handleStateComment(ParseContext $ctx, string $curChar, int $i): int
     {
         if (isset(self::ATEXT[$curChar])) {
-            // Plain text, read to the end of the word at once.
-            for ($text = $curChar; isset(self::ATEXT[$next = $ctx->chars[$i + 1] ?? '']); ++$i) {
-                $text .= $next;
-            }
-            $ctx->originalAddress .= $text;
-            $ctx->commentTemp .= $text;
-            $ctx->commentEscaped = false;
-
-            return $i;
+            return $this->readCommentText($ctx, $curChar, $i);
         }
 
         $ctx->originalAddress .= $curChar;
@@ -1686,6 +1760,29 @@ class Parse implements LoggerAwareInterface
             // Folding is not content (RFC 5322 §2.2.3, §3.2.2).
             $ctx->commentNestLevel += self::COMMENT_NESTING[$curChar] ?? 0;
             $ctx->commentTemp .= $curChar;
+        }
+
+        return $i;
+    }
+
+    /**
+     * Plain text in a comment, read to its end at once, with the ')' after it.
+     *
+     * @return int Index of the last character consumed
+     */
+    private function readCommentText(ParseContext $ctx, string $text, int $i): int
+    {
+        while (isset(self::ATEXT[$next = $ctx->chars[$i + 1] ?? '']) || ' ' === $next) {
+            $text .= $next;
+            ++$i;
+        }
+        $ctx->originalAddress .= $text;
+        $ctx->commentTemp .= $text;
+        $ctx->commentEscaped = false;
+        if (')' === ($ctx->chars[$i + 1] ?? '') && 1 === $ctx->commentNestLevel) {
+            $ctx->originalAddress .= ')';
+            $this->closeComment($ctx);
+            ++$i;
         }
 
         return $i;
@@ -2209,11 +2306,17 @@ class Parse implements LoggerAwareInterface
         }
         // RFC 6531 §3.3 extends atext with UTF8-non-ascii; spaces, controls and
         // invisible formatting characters are refused unquoted all the same.
-        if (($hasUtf8 && preg_match(ParseContext::notAtext($opts->applyNfcNormalization), $nfc)) || !preg_match($this->localPartPattern($opts), $nfc)) {
+        if (($hasUtf8 && preg_match(ParseContext::notAtext($opts->applyNfcNormalization), $nfc)) || !$this->matchesLocalPart($opts, $nfc, $hasUtf8)) {
             return $this->localPartError('Local part contains invalid characters', Err::LocalPartContainsInvalidChars);
         }
 
         return ['valid' => true, 'reason' => null, 'code' => null, 'normalized' => $nfc !== $localPart ? $nfc : null];
+    }
+
+    private function matchesLocalPart(ParseOptions $opts, string $localPart, bool $hasUtf8): bool
+    {
+        // A dot-atom is valid under any options; building the pattern takes longer than this.
+        return preg_match($hasUtf8 ? self::UTF8_DOT_ATOM : self::DOT_ATOM, $localPart) === 1 || preg_match($this->localPartPattern($opts), $localPart) === 1;
     }
 
     /**
@@ -2300,9 +2403,12 @@ class Parse implements LoggerAwareInterface
             return ['valid' => false, 'reason' => 'Domain name too long', 'code' => Err::DomainTooLong];
         }
 
+        $maxLabelLen = ($this->runningOptions ?? $this->options)->lengthLimits->maxDomainLabelLength;
+        if (strlen($domain) <= $maxLabelLen && preg_match(self::HOST_NAME, $domain)) {
+            return ['valid' => true];
+        }
         // No label is empty: consecutive and edge dots were rejected.
         $parts = explode('.', $domain);
-        $maxLabelLen = ($this->runningOptions ?? $this->options)->lengthLimits->maxDomainLabelLength;
         foreach ($parts as $part) {
             if (strlen($part) > $maxLabelLen) {
                 return ['valid' => false, 'reason' => "Domain name part '{$part}' must not be longer than {$maxLabelLen} octets", 'code' => Err::DomainLabelTooLong];

@@ -190,10 +190,15 @@ final class ParseContext
      */
     public string $obsRoute = '';
 
+    /** Separators and banned characters that Parse::ADDR_SPEC would read over; null until asked. */
+    public ?string $addrSpecStops = null;
+
     /**
      * @param ParserState         $state                    Initial parser state.
      * @param ParserState         $subState                 Initial addr-spec sub-state.
      * @param array<int, string>  $chars                    Input split into characters.
+     * @param string              $ascii                    $chars with one byte each, 0x80 for any longer one, so that string functions can search by offset.
+     * @param bool                $malformed                Whether the input is not valid UTF-8, so that each character must be checked.
      * @param int                 $len                      Number of characters in $chars.
      * @param bool                $multiple                 Whether multiple addresses are being parsed.
      * @param string              $emails                   Original input string (retained for diagnostic logging).
@@ -208,6 +213,8 @@ final class ParseContext
         ParserState $state,
         ParserState $subState,
         public readonly array $chars,
+        public readonly string $ascii,
+        public readonly bool $malformed,
         public readonly int $len,
         public readonly bool $multiple,
         public readonly string $emails,
