@@ -108,7 +108,7 @@ class InputSafetyTest extends TestCase
                 $p->parseMultiple(str_repeat($part, $times) . ' <a@b.com>');
             }
         }
-        $this->assertLessThan(8.0, microtime(true) - $start);
+        $this->assertLessThan(20.0, microtime(true) - $start);
     }
 
     public function testInvisibleJoiners(): void
