@@ -40,6 +40,10 @@ final class ParseInvariants
             $this->presets["$preset, as in 4.0"] = $this->presets[$preset]->withAllowUtf8Domain(false)->withRejectTrailingDot(true)
                 ->withAllowNameWithoutAngleAddr(false)->withAllowObsLocalPart(false)->withAllowTextAfterAddress(false);
         }
+        foreach ([' ', ''] as $replacement) {
+            $this->presets["rfc5322, line break to '$replacement'"] = $this->presets['rfc5322']->withLineBreakReplacement($replacement);
+            $this->presets["comma only, line break to '$replacement'"] = $this->presets['rfc5322, comma only']->withLineBreakReplacement($replacement);
+        }
         $this->parsers = array_map(static fn (ParseOptions $o): Parse => new Parse(null, $o), $this->presets);
     }
 
@@ -139,17 +143,18 @@ final class ParseInvariants
 
     /**
      * List properties: success means at least one address and no invalid one, every
-     * original address is text of the input, and an address before or after the
-     * input is found whatever the input holds.
+     * original address is text of the input (unless line breaks are patched), and an
+     * address before or after the input is found whatever the input holds.
      *
      * @param callable(string, string=): never $fail
      */
     private function checkList(Parse $parser, string $input, ParseResult $many, callable $fail): void
     {
         $invalid = 0;
+        $patched = $parser->getOptions()->lineBreakReplacement !== null;
         foreach ($many->emailAddresses as $a) {
             $invalid += (int) $a->invalid;
-            if (!str_contains($input, $a->originalAddress)) {
+            if (!$patched && !str_contains($input, $a->originalAddress)) {
                 $fail('original_address is not in the input', $a->originalAddress);
             }
         }

@@ -12,6 +12,7 @@ Bug fixes, and runtime notices for everything 4.0 removes or changes. **Some mal
 - `ParseOptions::$allowNameWithoutAngleAddr` (default `true`) and `withAllowNameWithoutAngleAddr()`.
 - `ParseOptions::$separatorEndsDomainLiteral` (default `false`) and `withSeparatorEndsDomainLiteral()`: whether a separator inside `[…]` ends a list entry that is already invalid.
 - `ParseOptions::$allowTextAfterAddress` and `withAllowTextAfterAddress()`: whether `parseSingle()` ignores text after the address.
+- `ParseOptions::$lineBreakReplacement` (default `null`) and `withLineBreakReplacement()`: patch accidental line breaks with a space (`' '`) or join the text (`''`), instead of refusing them.
 - `ParseErrorCode`: `NameWithoutAngleAddr`, `QuotedStringNotAllowed`, `DomainLiteralNotAllowed`, `Utf8NotAllowedInDomain`, `ObsLocalPartNotAllowed` (Warning); `UnmatchedClosingAngle` and `TextAfterAddress` (Critical).
 - For contributors: coverage-guided fuzzing (`composer fuzz`), and in `formal/` an exhaustive check of short inputs and models of the parser in Lean, Z3 and KLEE. See [formal/README.md](formal/README.md).
 - CI requires the tests to pass on PHP 8.6.

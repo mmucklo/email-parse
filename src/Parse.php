@@ -324,11 +324,21 @@ class Parse
             trigger_deprecation('mmucklo/email-parse', '3.10', 'Parse::parse() is deprecated, use parseSingle(), parseMultiple() or parseStream() instead (->toArray() returns the same array). It is removed in 5.0.');
         }
 
+        $splitText = false;
+        if ($this->options->lineBreakReplacement !== null) {
+            $splitText = !$multiple && LineBreaks::splitText($emails);
+            $emails = LineBreaks::replace($emails, $this->options->lineBreakReplacement, array_keys($this->options->getSeparators()), $multiple && $this->options->getUseWhitespaceAsSeparator());
+        }
+
         // A truncated UTF-8 sequence must not take the delimiter after it along, so
         // malformed input is split with every stray byte on its own.
         $malformed = in_array(strtoupper($encoding), ['UTF-8', 'UTF8'], true) && !mb_check_encoding($emails, 'UTF-8');
         $chars = $this->splitCharacters($emails, $encoding, $malformed);
         $ctx = $this->createContext($emails, $multiple, $chars);
+        if ($splitText && $ctx->options->isDeferred('allowTextAfterAddress')) {
+            // The text after the address may be the rest of it (`user@exam\nple.com`).
+            $ctx->options = $ctx->options->withAllowTextAfterAddress(false);
+        }
 
         $outer = $this->runningOptions;
         $this->runningOptions = $ctx->options;
